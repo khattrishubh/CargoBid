@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trips · CargoBid</title>
+  <meta name="theme-color" content="#F4F6FD">
+  <link rel="icon" href="../assets/img/logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/base.css">
+  <link rel="stylesheet" href="../assets/css/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#app-main">Skip to content</a>
+  <div class="grain" aria-hidden="true"></div>
+
+  <script src="../assets/js/core.js"></script>
+  <script src="../assets/js/match.js"></script>
+  <script src="../assets/js/escrow.js"></script>
+  <script src="../assets/js/firewall.js"></script>
+  <script src="../assets/js/tracking.js"></script>
+  <script src="../assets/js/seed.js"></script>
+  <script src="../assets/js/sim.js"></script>
+  <script src="../assets/js/ui.js"></script>
+  <script src="../assets/js/console.js"></script>
+  <script src="../assets/js/shell.js"></script>
+  <script>
+  (function () {
+    'use strict';
+    var dom = CB.dom, esc = CB.util.esc, f = CB.fmt, q = CB.q, ui = CB.ui, act = CB.act;
+    var tripId = CB.param('id');
+    var filter = 'all';
+    var TABS = [
+      { key: 'all', label: 'All' },
+      { key: 'active', label: 'In transit' },
+      { key: 'delivered', label: 'Delivered' }
+    ];
+
+    var ctx = CB.shell.mount({
+      role: 'transporter', nav: 'trips', title: tripId ? 'Trip' : 'Trips', live: true, render: render
+    });
+    if (!ctx) return;
+    var me = ctx.user;
+
+    dom.on(ctx.main, 'click', '[data-filter]', function () { filter = this.getAttribute('data-filter'); ctx.refresh(); });
+    dom.on(ctx.main, 'click', '[data-advance]', function () {
+      var t = q.trip(this.getAttribute('data-advance')); if (!t) return;
+      var nx = nextStep(t);
+      if (!nx) return;
+      
+      if (CB.escrow && t.escrow && ((nx.key === 'loaded' && t.escrow.status === 'locked') || (nx.key === 'delivered' && t.escrow.status === 'advance_released'))) {
+        var isGateIn = nx.key === 'loaded';
+        var uploadHtml = !isGateIn ? '<div class="field" style="margin-top:.75rem"><label>e-POD Upload (Simulated)</label><div style="border:1px dashed var(--line);padding:1rem;text-align:center;border-radius:.35rem;cursor:pointer" onclick="this.innerHTML=\'<i class=\\\'ri-file-check-line\\\'></i> pod_scanned.pdf attached\';this.style.borderColor=\'var(--ok)\';this.style.color=\'var(--ok)\';"><i class="ri-upload-cloud-2-line"></i> Click to attach POD</div></div>' : '';
+
+        ui.modal({
+          title: isGateIn ? 'Gate-In OTP Required' : 'Gate-Out OTP & e-POD',
+          subtitle: isGateIn ? 'Enter the 4-digit OTP from the shipper to verify loading and release your 70% advance.' : 'Upload the signed e-POD and enter the receiver\'s OTP to confirm delivery and release the balance.',
+          size: 'sm',
+          body: '<div class="field"><label>OTP</label><input type="text" id="otp-input" class="input t-num" autocomplete="off" maxlength="4" style="font-size:1.5rem;letter-spacing:4px"></div>' + uploadHtml + '<p class="field-error" id="otp-err" hidden></p>',
+          actions: [
+            { label: 'Cancel', className: 'btn-outline', onClick: function (mo) { mo.close(); } },
+            { label: 'Verify & Advance', icon: 'ri-check-line', onClick: function (mo) {
+              var otp = dom.$('#otp-input', mo.el).value;
+              if (isGateIn) {
+                var fwRes = CB.firewall ? CB.firewall.gateInCheck(t.id) : { pass: true };
+                if (!fwRes.pass) { dom.$('#otp-err', mo.el).hidden = false; dom.$('#otp-err', mo.el).textContent = 'Blocked by Firewall: FASTag/E-Way Bill missing.'; return; }
+                var r = CB.escrow.verifyGateIn(t.id, otp);
+                if (r.error) { dom.$('#otp-err', mo.el).hidden = false; dom.$('#otp-err', mo.el).textContent = r.error; return; }
+              } else {
+                var r = CB.escrow.verifyGateOut(t.id, otp);
+                if (r.error) { dom.$('#otp-err', mo.el).hidden = false; dom.$('#otp-err', mo.el).textContent = r.error; return; }
+              }
+              mo.close();
+              doAdvance(t);
+            } }
+          ],
+          onMount: function (mo) { dom.$('#otp-input', mo.el).focus(); }
+        });
+        return;
+      }
+      doAdvance(t);
+    });
+
+    function doAdvance(t) {
+      var r = act.advanceTrip(t.id);
+      if (!r || r.error) { CB.toast((r && r.error) || 'Could not update', 'warn'); return; }
+      CB.toast(r.step.key === 'delivered' ? 'Delivered · POD captured' : r.step.label + ' confirmed',
+        r.step.key === 'delivered' ? 'ok' : 'info');
+    }
+
+    function render(ctx) {
+      me = ctx.user;
+      if (tripId) renderDetail(ctx); else renderList(ctx);
+    }
+
+    function progressPct(t) { return Math.round(doneCount(t) / t.checkpoints.length * 100); }
+    function doneCount(t) { return t.checkpoints.filter(function (c) { return c.done; }).length; }
+    function nextStep(t) { return t.checkpoints.filter(function (c) { return !c.done; })[0]; }
+
+    /* ==================================================================== LIST */
+    function inTab(t, key) {
+      if (key === 'active') return t.status !== 'delivered';
+      if (key === 'delivered') return t.status === 'delivered';
+      return true;
+    }
+
+    function tripCard(t) {
+      var l = q.load(t.loadId); if (!l) return '';
+      var sh = q.user(l.shipperId);
+      var delivered = t.status === 'delivered';
+      var nx = nextStep(t);
+      var foot = delivered
+        ? '<span class="chip chip-xs chip-ok"><i class="ri-check-double-line"></i>Delivered ' + f.day(t.deliveredAt) + '</span>'
+        : '<span class="t-small">Next · ' + esc(nx ? nx.label : '—') + '</span>' + ui.countdown(l.deliverBy, 'Due in ');
+      return '<a class="card card-lift" href="trips.html?id=' + t.id + '">' +
+        '<div class="load-card">' +
+          '<div class="load-card-top">' +
+            '<div><div class="load-card-route">' + ui.route(l) + '</div>' +
+              '<p class="t-small" style="margin-top:.25rem">' + esc(l.material.name) + ' · ' + f.tons(l.material.weightTons) + '</p></div>' +
+            ui.statusChip(l.status) +
+          '</div>' +
+          '<div class="row" style="gap:.5rem;align-items:center;margin:.15rem 0 .1rem">' +
+            (sh ? ui.avatar(sh.name, sh.id, 'sm') + '<span class="t-small" style="font-weight:600">' + esc(sh.company || sh.name) + '</span>' : '') +
+          '</div>' +
+          ui.meter(progressPct(t), delivered ? 'ok' : null) +
+          '<div class="load-card-foot"><span class="t-small">' + doneCount(t) + '/' + t.checkpoints.length +
+            ' · <span class="t-num" style="color:var(--ink)">' + f.money(t.amount) + '</span></span>' + foot + '</div>' +
+        '</div></a>';
+    }
+
+    function renderList(ctx) {
+      ctx.setTitle('Trips');
+      var trips = q.tripsOf(me.id);
+      var active = trips.filter(function (t) { return t.status !== 'delivered'; });
+      var earned = trips.reduce(function (s, t) { return s + (t.amount || 0); }, 0);
+      var rows = trips.filter(function (t) { return inTab(t, filter); });
+      var counts = {};
+      TABS.forEach(function (tab) { counts[tab.key] = trips.filter(function (t) { return inTab(t, tab.key); }).length; });
+
+      ctx.main.innerHTML =
+        '<div class="page-head"><div class="page-head-text">' +
+          '<h2>Trips</h2><p class="t-lead">Every load you have won — drive each one from pickup to signed POD.</p>' +
+        '</div><div class="page-actions">' +
+          '<a class="btn btn-outline" href="marketplace.html"><i class="ri-search-line"></i>Find loads</a>' +
+        '</div></div>' +
+
+        (trips.length ? '<div class="stat-grid">' +
+          ui.statTile({ icon: 'ri-truck-line', value: active.length, label: 'In transit', foot: active.length ? 'awaiting your updates' : 'nothing moving' }) +
+          ui.statTile({ icon: 'ri-check-double-line', value: counts.delivered, label: 'Delivered', foot: 'all-time' }) +
+          ui.statTile({ icon: 'ri-scales-3-line', value: f.moneyShort(earned), label: 'Freight earned', foot: 'across ' + trips.length + ' trips' }) +
+        '</div>' : '') +
+
+        (trips.length
+          ? '<div class="toolbar"><div class="segment" role="tablist" style="width:auto">' +
+              TABS.map(function (tab) {
+                return '<button data-filter="' + tab.key + '" aria-selected="' + (tab.key === filter) + '">' +
+                  esc(tab.label) + ' <span class="tab-count t-num">' + counts[tab.key] + '</span></button>';
+              }).join('') +
+            '</div></div>' +
+            (rows.length
+              ? '<div class="cards" style="margin-top:var(--s-4)">' + rows.map(tripCard).join('') + '</div>'
+              : ui.empty('ri-inbox-line', 'Nothing in this view', 'No trips match this filter yet.'))
+          : ui.empty('ri-truck-line', 'No trips yet',
+              'Win a load on the marketplace and it becomes a trip here — with an LR number, driver and checkpoint timeline you control.',
+              '<a class="btn" href="marketplace.html"><i class="ri-search-line"></i>Find loads to bid on</a>'));
+      ui.startCountdowns();
+    }
+
+    /* ================================================================== DETAIL */
+    function notFound(title, body) {
+      ctx.setTitle('Trip');
+      ctx.main.innerHTML =
+        '<nav class="breadcrumb"><a href="trips.html">Trips</a><i class="ri-arrow-right-s-line"></i><span>Not found</span></nav>' +
+        ui.empty('ri-error-warning-line', title, body,
+          '<a class="btn btn-outline" href="trips.html"><i class="ri-arrow-left-line"></i>Back to trips</a>');
+    }
+
+    function renderDetail(ctx) {
+      var t = q.trip(tripId);
+      if (!t) { notFound('Trip not found', 'This trip does not exist in this browser.'); return; }
+      if (t.transporterId !== me.id) { notFound('Not your trip', 'You can only track trips your fleet is running.'); return; }
+      var l = q.load(t.loadId);
+      if (!l) { notFound('Load missing', 'The load behind this trip could not be found.'); return; }
+
+      ctx.setTitle(l.origin.city + ' → ' + l.destination.city);
+      var sh = q.user(l.shipperId);
+      var truck = t.truckId ? q.truck(t.truckId) : null;
+      var tt = CB.truckType(l.need.truckType);
+      var delivered = t.status === 'delivered';
+      var review = q.reviewFor(t.id, l.shipperId);
+
+      ctx.main.innerHTML =
+        '<nav class="breadcrumb"><a href="trips.html">Trips</a><i class="ri-arrow-right-s-line"></i>' +
+          '<span>' + esc(l.origin.city) + ' → ' + esc(l.destination.city) + '</span></nav>' +
+
+        '<div class="page-head"><div class="page-head-text">' +
+          '<div class="load-card-route" style="font-size:1.4rem;font-weight:650">' + ui.route(l) + '</div>' +
+          '<p class="t-lead">' + esc(l.material.name) + ' · ' + f.tons(l.material.weightTons) + ' · ' + esc(tt.label) +
+            ' · <span class="t-num">' + t.id + '</span></p>' +
+        '</div><div class="page-actions">' + ui.statusChip(l.status) + '</div></div>' +
+
+        '<div class="split"><div class="section-block">' +
+          banner(t, l, delivered) +
+          paymentCard(t) +
+          trackingCard(t) +
+          '<div class="card"><div class="block-head"><h3>Journey</h3>' +
+            '<span class="t-small">' + doneCount(t) + ' of ' + t.checkpoints.length + ' steps</span></div>' +
+            ui.timeline(t.checkpoints) +
+            (delivered ? '' : advanceControl(t)) + '</div>' +
+          (delivered ? ratingReceived(review) : '') +
+        '</div>' +
+
+        '<div class="split-aside">' +
+          shipperCard(sh, l.id) +
+          firewallCard(t) +
+          consignmentCard(t, l, truck, tt) +
+          (delivered && t.podUrl ? podCard(t) : '') +
+        '</div></div>';
+
+      ui.startCountdowns();
+    }
+
+    function banner(t, l, delivered) {
+      if (delivered) {
+        return '<div class="notice notice-ok" style="margin-bottom:var(--s-4)"><i class="ri-check-double-line"></i>' +
+          '<div><strong>Delivered · ' + f.datetime(t.deliveredAt) + '</strong><br>' +
+          'POD captured against LR ' + esc(t.lrNumber) + '. This trip counts toward your on-time record and reliability score.</div></div>';
+      }
+      var nx = nextStep(t);
+      return '<div class="notice notice-info" style="margin-bottom:var(--s-4)"><i class="ri-truck-line"></i>' +
+        '<div><strong>' + esc(nx ? nx.label : 'On the corridor') + '</strong><br>' +
+        'Delivery window closes ' + ui.countdown(l.deliverBy, '') + ' · ' + f.datetime(l.deliverBy) + '. Keep the shipper updated as you hit each checkpoint.</div></div>';
+    }
+
+    function paymentCard(t) {
+      if (!t.escrow) return '';
+      var e = t.escrow;
+      var st = CB.ESCROW_STATUS[e.status] || { label: 'Unknown', chip: 'chip' };
+      var fee = e.platformFee || CB.escrow.platformFee(t.amount);
+      var netSettlement = t.amount - fee;
+
+      /* stage progress: locked → advance_released → fully_released */
+      var stage = 0;
+      if (e.status === 'advance_released') stage = 1;
+      if (e.status === 'fully_released' || e.status === 'partial') stage = 2;
+      if (e.status === 'frozen') stage = -1;
+
+      function stageChip(s, idx, label) {
+        var done = stage >= idx || (stage === -1 && idx <= 1);
+        var active = stage === idx - 1 && stage !== -1;
+        var cls = done ? 'chip-ok' : (active ? 'chip-accent' : '');
+        var icon = done ? 'ri-check-line' : (active ? 'ri-time-line' : 'ri-lock-2-line');
+        return '<div style="text-align:center;flex:1">' +
+          '<div style="margin-bottom:.3rem"><span class="chip chip-xs ' + cls + '"><i class="' + icon + '"></i>' + esc(label) + '</span></div>' +
+        '</div>';
+      }
+
+      var out = '<div class="card"><div class="block-head"><h3>Payment & settlement</h3>' +
+        '<span class="chip chip-sm ' + st.chip + '">' + esc(st.label) + '</span></div>';
+
+      /* stage flow indicator */
+      out += '<div style="display:flex;align-items:flex-start;gap:.5rem;margin-bottom:1rem;padding:.75rem;' +
+        'background:var(--shade);border-radius:var(--r-tight)">' +
+        stageChip(e.status, 0, 'Funds locked') +
+        '<div style="flex:0 0 auto;width:24px;height:2px;background:var(--line);margin-top:10px"></div>' +
+        stageChip(e.status, 1, '70% advance') +
+        '<div style="flex:0 0 auto;width:24px;height:2px;background:var(--line);margin-top:10px"></div>' +
+        stageChip(e.status, 2, 'Settled') +
+        '</div>';
+
+      /* money breakdown */
+      out += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-bottom:1rem">';
+      out += '<div style="padding:.65rem;background:var(--shade);border-radius:var(--r-tight)">' +
+        '<div class="t-small" style="color:var(--ink-3)">Freight agreed</div>' +
+        '<div class="t-num" style="font-weight:650;font-size:1.05rem">' + f.money(e.freightAmount || t.amount) + '</div>' +
+        '</div>';
+      out += '<div style="padding:.65rem;background:var(--shade);border-radius:var(--r-tight)">' +
+        '<div class="t-small" style="color:var(--ink-3)">Net to you (after 2.5%)</div>' +
+        '<div class="t-num" style="font-weight:650;font-size:1.05rem;color:var(--ok)">' + f.money(netSettlement) + '</div>' +
+        '</div>';
+      out += '</div>';
+
+      out += ui.kv([
+        ['Platform fee (2.5%)', f.money(fee)],
+        ['70% advance', f.money(e.advanceAmount) + (e.advancePaid ? ' <span class="chip chip-xs chip-ok">Paid</span>' : ' <span class="chip chip-xs">Pending</span>')],
+        ['30% balance',  f.money(e.balanceAmount) + (e.balancePaid  ? ' <span class="chip chip-xs chip-ok">Paid</span>' : ' <span class="chip chip-xs">Pending</span>')]
+      ]);
+
+      /* demurrage */
+      if (t.status === 'at-drop' && CB.escrow.currentDemurrage) {
+        var dem = CB.escrow.currentDemurrage(t);
+        if (dem.amount > 0) {
+          out += '<p class="t-small" style="color:var(--stop);margin-top:.75rem"><i class="ri-timer-flash-line"></i> <strong>Demurrage triggered:</strong> ' + f.money(dem.amount) + ' penalty accumulating.</p>';
+        } else {
+          out += '<p class="t-small" style="margin-top:.75rem"><i class="ri-timer-line"></i> Free waiting time remaining: <strong>' + dem.freeLeft + ' hrs</strong>. Deliver soon to avoid penalties.</p>';
+        }
+      }
+
+      /* dispute notice */
+      if (e.disputeId) {
+        out += '<div class="notice notice-stop" style="margin-top:.75rem"><i class="ri-scales-3-line"></i><div><strong>Dispute raised — payment frozen.</strong> <a href="dispute.html?id=' + e.disputeId + '">View dispute →</a></div></div>';
+      }
+
+      /* earnings link */
+      out += '<a class="btn btn-outline btn-block" href="earnings.html" style="margin-top:.85rem"><i class="ri-funds-line"></i>View earnings ledger</a>';
+
+      return out + '</div>';
+    }
+
+
+    function trackingCard(t) {
+      if (!CB.tracking) return '';
+      var trk = CB.tracking.init(t);
+      if (!trk) return '';
+      var isLost = trk.signal === 'signal_lost';
+      
+      var statusColor = isLost ? 'var(--error)' : 'var(--ok)';
+      var statusIcon = isLost ? 'ri-gps-line' : 'ri-broadcast-line';
+      var statusText = isLost ? 'Signal Lost' : 'Live Tracking';
+
+      var out = '<div class="card"><div class="block-head"><h3>SIM Tracking</h3>' +
+        '<span class="t-small" style="color:' + statusColor + '"><i class="' + statusIcon + '"></i> ' + statusText + '</span></div>';
+
+      out += '<div style="background:var(--shade);padding:.75rem;border-radius:.35rem;margin-bottom:1rem">';
+      if (trk.lastPingAt) {
+        out += '<div class="t-small"><strong>Last ping:</strong> ' + f.datetime(trk.lastPingAt) + '</div>';
+        out += '<div class="t-small"><strong>Location:</strong> ' + (trk.currentLocation || 'Moving on route') + '</div>';
+      } else {
+        out += '<div class="t-small">Waiting for first signal ping...</div>';
+      }
+      out += '</div>';
+      return out + '</div>';
+    }
+
+    function firewallCard(t) {
+      if (!CB.firewall) return '';
+      var fw = CB.firewall.gateInCheck(t.id);
+      
+      var status = fw.pass ? 'chip-ok' : 'chip-warn';
+      var label = fw.pass ? 'Verified' : 'Pending Verification';
+
+      var out = '<div class="card"><div class="block-head"><h3>Pre-Trip Firewall</h3>' +
+        '<span class="chip chip-sm ' + status + '">' + label + '</span></div>';
+
+      out += '<div class="stack-sm">';
+      fw.checks.forEach(function (chk) {
+        var icon = chk.result.pass ? 'ri-checkbox-circle-fill" style="color:var(--ok)' : 'ri-error-warning-fill" style="color:var(--warn)';
+        out += '<div class="t-small"><i class="' + icon + '"></i> ' + esc(chk.name) + '</div>';
+      });
+      out += '</div></div>';
+      return out;
+    }
+
+    function advanceControl(t) {
+      var nx = nextStep(t);
+      if (!nx) return '';
+      var isDeliver = nx.key === 'delivered';
+      return '<div class="row-between" style="margin-top:1rem;border-top:1px solid var(--line);padding-top:1rem;gap:1rem;flex-wrap:wrap">' +
+        '<div style="min-width:0"><div style="font-weight:600">Next checkpoint</div>' +
+          '<p class="t-small">' + esc(nx.note || nx.label) + '</p></div>' +
+        '<button class="btn' + (isDeliver ? ' btn-ok' : '') + '" data-advance="' + t.id + '"><i class="ri-' + (isDeliver ? 'check-double-line' : 'checkbox-circle-line') + '"></i>' +
+          (isDeliver ? 'Confirm delivery' : 'Confirm ' + esc(nx.label)) + '</button>' +
+      '</div>';
+    }
+
+    function shipperCard(sh, loadId) {
+      return '<div class="card">' +
+        '<div class="row" style="gap:.75rem;align-items:center">' +
+          ui.avatar(sh ? sh.name : 'Shipper', sh ? sh.id : loadId) +
+          '<div style="min-width:0"><div style="font-weight:600">' + esc(sh ? (sh.company || sh.name) : 'Shipper') + '</div>' +
+            '<div class="t-small">' + esc(sh ? (sh.name + (sh.city ? ' · ' + sh.city : '')) : '') + '</div></div>' +
+        '</div>' +
+        '<a class="btn btn-outline btn-block" style="margin-top:.85rem" href="messages.html?load=' + loadId + '&t=' + me.id + '"><i class="ri-chat-3-line"></i>Message shipper</a>' +
+      '</div>';
+    }
+
+    function consignmentCard(t, l, truck, tt) {
+      var tel = (t.driver.phone || '').replace(/\s+/g, '');
+      return '<div class="card"><h3 style="font-size:1rem;margin-bottom:.75rem">Consignment</h3>' +
+        ui.kv([
+          ['LR number', '<span class="t-num">' + esc(t.lrNumber) + '</span>'],
+          ['Vehicle', truck
+            ? '<span class="t-num">' + esc(truck.regNo) + '</span> <span class="t-small">· ' + esc(tt.label) + ' · ' + f.tons(truck.capacityTons) + '</span>'
+            : esc(tt.label)],
+          ['Driver', esc(t.driver.name) + ' · <a href="tel:' + esc(tel) + '" class="t-num">' + esc(t.driver.phone) + '</a>'],
+          ['Route', f.km(l.distanceKm) + ' by road'],
+          ['You earn', '<span class="t-num" style="font-weight:600">' + f.money(t.amount) + '</span> <span class="t-small">· ' + f.perKm(t.amount, l.distanceKm) + '</span>'],
+          ['Booked', f.datetime(t.createdAt)]
+        ]) + '</div>';
+    }
+
+    function podCard(t) {
+      return '<div class="card"><h3 style="font-size:1rem;margin-bottom:.75rem">Proof of delivery</h3>' +
+        '<div class="pod"><i class="ri-file-shield-2-line"></i>' +
+          '<div style="min-width:0"><div style="font-weight:600">POD signed &amp; captured</div>' +
+            '<div class="t-small t-num" style="word-break:break-all">' + esc(t.podUrl) + '</div>' +
+            '<div class="t-small">' + f.datetime(t.deliveredAt) + '</div></div>' +
+        '</div>' +
+        '<p class="t-small" style="margin-top:.6rem;color:var(--ink-3)"><i class="ri-information-line"></i> Demo — the scanned document is simulated.</p>' +
+        '</div>';
+    }
+
+    function ratingReceived(review) {
+      if (!review) {
+        return '<div class="card"><div class="row" style="gap:.6rem;color:var(--ink-2)">' +
+          '<i class="ri-star-half-line" style="font-size:1.25rem"></i>' +
+          '<p class="t-small" style="margin:0">Delivered — waiting on the shipper to rate this trip. Their score will feed your public reliability.</p>' +
+          '</div></div>';
+      }
+      var avg = Math.round(((review.punctuality + review.cargoSafety + review.communication) / 3) * 10) / 10;
+      return '<div class="card card-accent"><div class="block-head"><h3>Rating received</h3>' +
+        '<span class="t-small">' + f.day(review.at) + '</span></div>' +
+        '<div class="row" style="gap:.75rem;align-items:center;margin-bottom:.5rem">' + f.stars(avg) +
+          '<strong class="t-num">' + avg.toFixed(1) + ' / 5</strong></div>' +
+        ui.kv([
+          ['Punctuality', f.stars(review.punctuality, 'sm')],
+          ['Cargo safety', f.stars(review.cargoSafety, 'sm')],
+          ['Communication', f.stars(review.communication, 'sm')]
+        ]) +
+        (review.comment ? '<p class="t-small" style="margin-top:.75rem;font-style:italic">“' + esc(review.comment) + '”</p>' : '') +
+      '</div>';
+    }
+  }());
+  </script>
+</body>
+</html>

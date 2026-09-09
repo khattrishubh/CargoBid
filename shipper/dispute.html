@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Disputes · CargoBid</title>
+  <meta name="theme-color" content="#F4F6FD">
+  <link rel="icon" href="../assets/img/logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/base.css">
+  <link rel="stylesheet" href="../assets/css/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#app-main">Skip to content</a>
+  <div class="grain" aria-hidden="true"></div>
+
+  <script src="../assets/js/core.js"></script>
+  <script src="../assets/js/match.js"></script>
+  <script src="../assets/js/escrow.js"></script>
+  <script src="../assets/js/firewall.js"></script>
+  <script src="../assets/js/tracking.js"></script>
+  <script src="../assets/js/seed.js"></script>
+  <script src="../assets/js/sim.js"></script>
+  <script src="../assets/js/ui.js"></script>
+  <script src="../assets/js/console.js"></script>
+  <script src="../assets/js/shell.js"></script>
+  <script>
+  (function () {
+    'use strict';
+    var dom = CB.dom, esc = CB.util.esc, f = CB.fmt, q = CB.q, ui = CB.ui, act = CB.act;
+    var disputeId = CB.param('id');
+    var me;
+    
+    var ctx = CB.shell.mount({
+      role: 'shipper', nav: 'disputes', title: disputeId ? 'Dispute' : 'Disputes', live: true, render: render
+    });
+    if (!ctx) return;
+    me = ctx.user;
+
+    /* --- event handlers --- */
+    dom.on(ctx.main, 'submit', '#msg-form', function (e) {
+      e.preventDefault();
+      var input = dom.$('#msg-input', ctx.main);
+      var text = input.value.trim();
+      if (!text || !disputeId) return;
+      act.addDisputeMessage(disputeId, me.id, text);
+      input.value = '';
+    });
+
+    /* Resolve: release full 30% balance to transporter */
+    dom.on(ctx.main, 'click', '#resolve-full', function () {
+      if (!confirm('Release the full remaining 30% balance to the transporter?')) return;
+      act.addDisputeMessage(disputeId, me.id, 'Shipper accepted. Full balance released to transporter.', 'admin_resolved');
+      act.resolveDispute(disputeId, 100);
+    });
+
+    /* Resolve: partial deduction — custom % via prompt */
+    dom.on(ctx.main, 'click', '#resolve-partial', function () {
+      var pct = prompt('What % of the remaining 30% balance should the transporter receive?\n\nExample: 50 means transporter gets half, you get half refunded.', '50');
+      if (pct === null) return;
+      pct = Math.max(0, Math.min(100, parseInt(pct, 10)));
+      if (isNaN(pct)) { alert('Please enter a valid number.'); return; }
+      act.addDisputeMessage(disputeId, me.id, 'Shipper resolved: ' + pct + '% of remaining balance to transporter, ' + (100 - pct) + '% refunded.', 'admin_resolved');
+      act.resolveDispute(disputeId, pct);
+    });
+
+    /* Resolve: full deduction — 0% to transporter, 100% refund */
+    dom.on(ctx.main, 'click', '#resolve-deduct', function () {
+      if (!confirm('Deduct the ENTIRE remaining 30% balance? The transporter gets nothing.')) return;
+      act.addDisputeMessage(disputeId, me.id, 'Shipper deducted full balance. Transporter receives nothing from the remaining 30%.', 'admin_resolved');
+      act.resolveDispute(disputeId, 0);
+    });
+
+    function render(ctx) { if (disputeId) renderDetail(ctx); else renderList(ctx); }
+
+    function renderList(ctx) {
+      ctx.setTitle('Disputes');
+      var userId = (me || ctx.user).id;
+      var disputes = q.disputesForShipper(userId);
+
+      ctx.main.innerHTML =
+        '<div class="page-head"><div class="page-head-text">' +
+          '<h2>Disputes</h2><p class="t-lead">Manage trip escalations and frozen escrows.</p>' +
+        '</div></div>' +
+        '<div class="cards">' +
+          (disputes.length ? disputes.map(function (d) {
+            var st = CB.DISPUTE_STATUS[d.status] || { label: 'Unknown', chip: 'chip' };
+            return '<a class="card card-lift" href="dispute.html?id=' + d.id + '" style="text-decoration:none;color:inherit">' +
+              '<div class="row-between">' +
+                '<div><div style="font-weight:600">Dispute ' + d.id + ' <span class="t-small" style="font-weight:400;color:var(--ink-2)">· Trip ' + d.tripId + '</span></div>' +
+                '<div class="t-small" style="margin-top:.2rem">' + esc(d.reason) + '</div></div>' +
+                '<span class="chip ' + st.chip + '">' + esc(st.label) + '</span>' +
+              '</div>' +
+            '</a>';
+          }).join('') : ui.empty('ri-scales-3-line', 'No disputes', 'You have no active disputes. Your escrows are clear.')) +
+        '</div>';
+    }
+
+    function resolvePanel(d, t) {
+      if (d.status === 'admin_resolved') {
+        var paid = t && t.escrow && t.escrow.ledger ? t.escrow.ledger.filter(function(e) { return e.event === 'partial_payout'; }) : [];
+        return '<div class="card" style="border:2px solid var(--ok);background:var(--ok-bg,#f0fdf4)">' +
+          '<div class="block-head"><h3><i class="ri-check-double-line" style="color:var(--ok)"></i> Resolved</h3></div>' +
+          '<p class="t-small" style="color:var(--ink-2)">This dispute has been settled.' +
+          (paid.length ? ' ' + paid[0].note : '') + '</p></div>';
+      }
+      var bal = t && t.escrow ? f.money(t.escrow.balanceAmount) : '—';
+      return '<div class="card">' +
+        '<div class="block-head"><h3>Resolve Dispute</h3></div>' +
+        '<p class="t-small" style="margin-bottom:1rem;color:var(--ink-2)">Remaining 30% balance at stake: <strong>' + bal + '</strong></p>' +
+        '<div style="display:flex;flex-direction:column;gap:.5rem">' +
+          '<button id="resolve-full" class="btn btn-block" style="background:var(--ok);border-color:var(--ok);font-size:0.875rem;padding:0.6rem;white-space:normal">' +
+            '<i class="ri-check-line"></i> Release Full Balance</button>' +
+          '<button id="resolve-partial" class="btn btn-outline btn-block" style="font-size:0.875rem;padding:0.6rem;white-space:normal">' +
+            '<i class="ri-percent-line"></i> Partial Deduction</button>' +
+          '<button id="resolve-deduct" class="btn btn-block" style="background:var(--error);border-color:var(--error);font-size:0.875rem;padding:0.6rem;white-space:normal">' +
+            '<i class="ri-close-line"></i> Deduct Full Balance</button>' +
+        '</div></div>';
+    }
+
+    function renderDetail(ctx) {
+      var d = q.dispute(disputeId);
+      if (!d) {
+        ctx.main.innerHTML = ui.empty('ri-error-warning-line', 'Not found', 'This dispute does not exist.');
+        return;
+      }
+      
+      var t = q.trip(d.tripId);
+      var tr = q.user(d.transporterId) || { name: 'Unknown', company: 'Unknown' };
+      var st = CB.DISPUTE_STATUS[d.status] || { label: d.status, chip: 'chip' };
+      var userId = (me || ctx.user).id;
+      var msgs = d.messages || [];
+
+      ctx.main.innerHTML =
+        '<nav class="breadcrumb"><a href="dispute.html">Disputes</a><i class="ri-arrow-right-s-line"></i><span>' + d.id + '</span></nav>' +
+        '<div class="page-head"><div class="page-head-text">' +
+          '<h2>Dispute ' + d.id + '</h2><p class="t-lead">Trip ' + d.tripId + ' · ' + esc(tr.company || tr.name) + '</p>' +
+        '</div><div class="page-actions">' +
+          '<span class="chip ' + st.chip + '">' + esc(st.label) + '</span>' +
+        '</div></div>' +
+
+        '<div class="split"><div class="section-block">' +
+          '<div class="card" style="display:flex;flex-direction:column;height:500px;padding:0">' +
+            '<div style="padding:1rem;border-bottom:1px solid var(--line);font-weight:600"><i class="ri-scales-3-line"></i> Negotiation log</div>' +
+            '<div style="flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:1rem;background:var(--shade)">' +
+              msgs.map(function(msg) {
+                var isMe = msg.sender === userId;
+                var u = q.user(msg.sender) || { name: 'System' };
+                return '<div style="align-self:' + (isMe ? 'flex-end' : 'flex-start') + ';max-width:80%">' +
+                  '<div class="t-small" style="margin-bottom:.2rem;color:var(--ink-2);text-align:' + (isMe ? 'right' : 'left') + '">' + esc(u.name) + ' · ' + f.datetime(msg.at) + '</div>' +
+                  '<div style="padding:.75rem 1rem;border-radius:.5rem;background:' + (isMe ? 'var(--ink)' : '#fff') + ';color:' + (isMe ? '#fff' : 'var(--ink)') + ';box-shadow:0 1px 3px rgba(0,0,0,.05)">' + esc(msg.text) + '</div>' +
+                '</div>';
+              }).join('') +
+            '</div>' +
+            (d.status !== 'admin_resolved' ? 
+              '<div style="padding:1rem;border-top:1px solid var(--line);background:#fff">' +
+                '<form id="msg-form" class="row" style="gap:.5rem">' +
+                  '<input type="text" id="msg-input" class="input" style="flex:1" placeholder="Type a message or counter-offer..." autocomplete="off">' +
+                  '<button type="submit" class="btn"><i class="ri-send-plane-fill"></i></button>' +
+                '</form>' +
+              '</div>'
+            : '<div style="padding:1rem;text-align:center;color:var(--ink-3);background:#fff">This dispute has been resolved.</div>') +
+          '</div>' +
+        '</div>' +
+        '<div class="split-aside">' +
+          '<div class="card"><div class="block-head"><h3>Dispute Details</h3></div>' +
+            ui.kv([
+              ['Reason', esc(d.reason)],
+              ['Amount Claimed', '<span class="t-num" style="color:var(--error);font-weight:600">' + f.money(d.amountClaimed) + '</span>'],
+              ['Date Raised', f.datetime(d.createdAt)],
+              ['Trip Freight', t ? f.money(t.amount) : '—'],
+              ['Escrow Balance', t && t.escrow ? f.money(t.escrow.balanceAmount) : '—']
+            ]) +
+          '</div>' +
+          resolvePanel(d, t) +
+        '</div></div>';
+    }
+  }());
+  </script>
+</body>
+</html>
