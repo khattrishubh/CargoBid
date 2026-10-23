@@ -58,11 +58,31 @@
 
   sim.init = function () {
     if (sim._timer) return;
+    if (CB.normalizeState && CB.db) {
+      CB.db = CB.normalizeState(CB.db);
+    }
+    if (!CB.db || !CB.db.clock || typeof CB.db.clock !== 'object') {
+      console.warn('CargoBid sim: cannot start, state is not normalized or invalid');
+      return;
+    }
     sim._timer = setInterval(function () {
       if (!sim.enabled) return;
       if (!CB.leader.is()) return;          /* a follower tab just renders */
+      if (!CB.db || !CB.db.clock || typeof CB.db.clock !== 'object') {
+        sim.stop();
+        console.warn('CargoBid sim: stopped because state became invalid');
+        return;
+      }
       if (CB.db.clock.speed === 0) return;  /* paused */
-      try { sim.tick(); } catch (e) { console.error('CargoBid sim error', e); }
+      try {
+        sim.tick();
+      } catch (e) {
+        console.error('CargoBid sim error', e);
+        if (e && (e.name === 'TypeError' || String(e.message).includes('property') || String(e.message).includes('Cannot create property'))) {
+          sim.stop();
+          console.warn('CargoBid sim: stopped due to fatal TypeError in simulation loop');
+        }
+      }
     }, sim.TICK_MS);
   };
 
@@ -71,6 +91,10 @@
   };
 
   sim.tick = function () {
+    if (!CB.db || typeof CB.db !== 'object') return 0;
+    if (CB.normalizeState && (!CB.db.clock || typeof CB.db.clock !== 'object' || !CB.db.seq || typeof CB.db.seq !== 'object')) {
+      CB.db = CB.normalizeState(CB.db);
+    }
     var now = CB.clock.now();
     var changed = 0;
 

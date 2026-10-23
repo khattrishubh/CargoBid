@@ -17,16 +17,16 @@
   <a class="skip-link" href="#app-main">Skip to content</a>
   <div class="grain" aria-hidden="true"></div>
 
-  <script src="../assets/js/core.js"></script>
-  <script src="../assets/js/match.js"></script>
-  <script src="../assets/js/escrow.js"></script>
-  <script src="../assets/js/firewall.js"></script>
-  <script src="../assets/js/tracking.js"></script>
-  <script src="../assets/js/seed.js"></script>
-  <script src="../assets/js/sim.js"></script>
-  <script src="../assets/js/ui.js"></script>
-  <script src="../assets/js/console.js"></script>
-  <script src="../assets/js/shell.js"></script>
+  <script src="../assets/js/core.js?v=3"></script>
+  <script src="../assets/js/match.js?v=3"></script>
+  <script src="../assets/js/escrow.js?v=3"></script>
+  <script src="../assets/js/firewall.js?v=3"></script>
+  <script src="../assets/js/tracking.js?v=3"></script>
+  <script src="../assets/js/seed.js?v=3"></script>
+  <script src="../assets/js/sim.js?v=3"></script>
+  <script src="../assets/js/ui.js?v=3"></script>
+  <script src="../assets/js/console.js?v=3"></script>
+  <script src="../assets/js/shell.js?v=3"></script>
   <script>
   (function () {
     'use strict';
@@ -62,7 +62,15 @@
     /* ---- panels --------------------------------------------------------- */
     function panelRoute() {
       return '<div class="wizard-panel" data-panel="0">' +
-        '<h3>Where is it going?</h3><p class="t-small">Pick the corridor. We match carriers by lane and service radius.</p>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">' +
+          '<div><h3>Where is it going?</h3><p class="t-small">Pick the corridor. We match carriers by lane and service radius.</p></div>' +
+          '<button type="button" class="btn btn-sm btn-outline" id="btn-detect-loc" title="Detect your pickup location using GPS">' +
+            '<i class="ri-crosshair-2-line"></i><span id="detect-loc-text">Detect my location</span>' +
+          '</button>' +
+        '</div>' +
+        '<div id="detect-loc-msg" style="margin-top:.75rem" hidden></div>' +
+        '<input type="hidden" name="originLat" id="pl-origin-lat">' +
+        '<input type="hidden" name="originLng" id="pl-origin-lng">' +
         '<div class="form-grid" style="margin-top:1.25rem">' +
           '<div class="col-2">' +
             field('Pickup city', ui.citySelect('originCity', 'Jaipur')) +
@@ -200,8 +208,103 @@
       });
 
       /* live distance estimate on step 1 */
-      dom.on(form, 'change', 'select[name="originCity"],select[name="destCity"]', updateRouteNote);
+      dom.on(form, 'change', 'select[name="originCity"],select[name="destCity"]', function () {
+        var msgDetect = dom.$('#detect-loc-msg', form);
+        if (msgDetect) msgDetect.hidden = true;
+        updateRouteNote();
+      });
       updateRouteNote();
+
+      /* Detect my location button */
+      var btnDetect = dom.$('#btn-detect-loc', form);
+      var msgDetect = dom.$('#detect-loc-msg', form);
+      var textDetect = dom.$('#detect-loc-text', form);
+
+      if (btnDetect) {
+        btnDetect.addEventListener('click', function () {
+          if (!navigator.geolocation) {
+            msgDetect.className = 'notice notice-warn';
+            msgDetect.innerHTML = '<i class="ri-error-warning-line"></i><div>Geolocation is not supported by your browser. Please select your pickup city and address manually.</div>';
+            msgDetect.hidden = false;
+            return;
+          }
+
+          btnDetect.disabled = true;
+          var origBtnHtml = btnDetect.innerHTML;
+          btnDetect.innerHTML = '<i class="ri-loader-4-line spin"></i><span>Detecting location...</span>';
+          msgDetect.hidden = true;
+
+          navigator.geolocation.getCurrentPosition(
+            function (pos) {
+              var lat = pos.coords.latitude;
+              var lon = pos.coords.longitude;
+              var latInput = dom.$('#pl-origin-lat', form);
+              var lngInput = dom.$('#pl-origin-lng', form);
+              if (latInput) latInput.value = lat;
+              if (lngInput) lngInput.value = lon;
+
+              CB.api.request('/auth/geocode?lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon))
+                .then(function (geo) {
+                  btnDetect.disabled = false;
+                  btnDetect.innerHTML = '<i class="ri-check-line"></i><span>Location detected</span>';
+
+                  var citySel = dom.$('select[name="originCity"]', form);
+                  if (citySel && geo.city) {
+                    var found = false;
+                    for (var i = 0; i < citySel.options.length; i++) {
+                      if (citySel.options[i].value.toLowerCase() === geo.city.toLowerCase()) {
+                        citySel.selectedIndex = i;
+                        found = true;
+                        break;
+                      }
+                    }
+                    if (!found) {
+                      var opt = document.createElement('option');
+                      opt.value = geo.city;
+                      opt.textContent = geo.city + (geo.state ? ' (' + geo.state + ')' : '');
+                      opt.selected = true;
+                      citySel.appendChild(opt);
+                    }
+                  }
+
+                  if (geo.address) {
+                    var addrInput = dom.$('input[name="originAddr"]', form);
+                    if (addrInput) addrInput.value = geo.address;
+                  }
+                  if (geo.pincode) {
+                    var pinInput = dom.$('input[name="originPin"]', form);
+                    if (pinInput && !pinInput.value) pinInput.value = geo.pincode;
+                  }
+
+                  updateRouteNote();
+
+                  msgDetect.className = 'notice notice-ok';
+                  msgDetect.innerHTML = '<i class="ri-map-pin-user-line"></i><div>Detected location: <strong>' + esc(geo.location || geo.city) + '</strong>. You can adjust the city or address manually if needed.</div>';
+                  msgDetect.hidden = false;
+                })
+                .catch(function (geoErr) {
+                  btnDetect.disabled = false;
+                  btnDetect.innerHTML = origBtnHtml;
+                  msgDetect.className = 'notice notice-warn';
+                  msgDetect.innerHTML = '<i class="ri-error-warning-line"></i><div>' + esc(geoErr.message || 'Reverse geocoding unavailable. Please select your pickup city manually.') + '</div>';
+                  msgDetect.hidden = false;
+                });
+            },
+            function (geoErr) {
+              btnDetect.disabled = false;
+              btnDetect.innerHTML = origBtnHtml;
+              var reason = 'Location lookup failed. Please enter your pickup city manually.';
+              if (geoErr.code === 1) reason = 'Location access was denied. Please enter your pickup city and address manually.';
+              else if (geoErr.code === 2) reason = 'Location information is unavailable. Please enter your pickup city manually.';
+              else if (geoErr.code === 3) reason = 'Location request timed out. Please enter your pickup city manually or try again.';
+              msgDetect.className = 'notice notice-warn';
+              msgDetect.innerHTML = '<i class="ri-error-warning-line"></i><div>' + esc(reason) + '</div>';
+              msgDetect.hidden = false;
+            },
+            { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+          );
+        });
+      }
 
       dom.$('#pl-next', form).addEventListener('click', function () { if (validateStep(step)) go(step + 1); });
       dom.$('#pl-back', form).addEventListener('click', function () { go(step - 1); });
@@ -299,29 +402,112 @@
     }
 
     function submit(form) {
-      if (!validateStep(0) || !validateStep(1) || !validateStep(2)) { go(0); return; }
-      var d = ui.serialize(form);
+      if (!validateStep(0)) { go(0); return; }
+      if (!validateStep(1)) { go(1); return; }
+      if (!validateStep(2)) { go(2); return; }
+
       var post = dom.$('#pl-post', form);
+      if (post.disabled) return;
       post.disabled = true;
+      var origPostHtml = post.innerHTML;
+      post.innerHTML = '<i class="ri-loader-4-line spin"></i><span>Saving load...</span>';
+
+      var errBox = dom.$('#pl-error-msg', form);
+      if (errBox) errBox.hidden = true;
+
+      var d = ui.serialize(form);
       var pickFrom = toMs(d.pickFrom);
       var pickTo = toMs(d.pickTo) || (pickFrom + CB.clock.hours(4));
-      var load = act.postLoad({
+
+      var payload = {
         shipperId: ctx.user.id,
         title: (d.matName || 'Cargo'),
-        origin: { city: d.originCity, address: d.originAddr, pincode: d.originPin },
-        destination: { city: d.destCity, address: d.destAddr, pincode: d.destPin },
-        material: { name: d.matName, category: d.matCat, weightTons: d.tons, dims: d.dims, flags: d.flags || {} },
-        need: { truckType: d.truckType, minCapacityTons: d.minCap, bodyFt: null, count: d.count },
-        pickup: { from: pickFrom, to: pickTo, flexible: !!d.flexible, flexDays: d.flexDays },
+        origin: {
+          city: d.originCity,
+          address: d.originAddr || '',
+          pincode: d.originPin || '',
+          lat: d.originLat ? Number(d.originLat) : undefined,
+          lng: d.originLng ? Number(d.originLng) : undefined
+        },
+        destination: {
+          city: d.destCity,
+          address: d.destAddr || '',
+          pincode: d.destPin || ''
+        },
+        material: {
+          name: d.matName,
+          category: d.matCat || 'General freight',
+          weightTons: Number(d.tons),
+          dims: d.dims || '',
+          flags: d.flags || {}
+        },
+        need: {
+          truckType: d.truckType,
+          minCapacityTons: Number(d.minCap) || Number(d.tons),
+          bodyFt: null,
+          count: Number(d.count) || 1
+        },
+        pickup: {
+          from: pickFrom,
+          to: pickTo,
+          flexible: !!d.flexible,
+          flexDays: Number(d.flexDays) || 0
+        },
         deliverBy: toMs(d.deliverBy),
         mode: d.mode,
-        targetPrice: null,
-        ceiling: d.ceiling || null,
-        bidWindowHrs: d.bidWindow
+        ceiling: d.ceiling ? Number(d.ceiling) : null,
+        bidWindowHrs: Number(d.bidWindow) || 6
+      };
+
+      CB.api.request('/loads', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }).then(function (result) {
+        if (!result || !result.load) {
+          throw new Error('Server returned an unexpected response.');
+        }
+        var load = result.load;
+
+        // Synchronize in-memory and local client state
+        if (CB.db && Array.isArray(CB.db.loads)) {
+          var idx = CB.db.loads.findIndex(function (l) { return l && l.id === load.id; });
+          if (idx >= 0) CB.db.loads[idx] = load;
+          else CB.db.loads.push(load);
+        }
+        var sh = CB.q.shipper(ctx.user.id);
+        if (sh) sh.loadsPosted = (sh.loadsPosted || 0) + 1;
+
+        if (result.revision) CB.api.revision = result.revision;
+        CB.save({ now: true, remote: false });
+        CB.emit('change');
+        CB.emit('load:posted', load);
+
+        // Success toast only after DB save succeeds
+        var count = (load.notified && load.notified.length) || 0;
+        CB.toast('Load posted · ' + count + ' carriers notified', 'truck');
+
+        // Navigate to new load detail page
+        window.location.href = 'load.html?id=' + encodeURIComponent(load.id);
+      }).catch(function (err) {
+        post.disabled = false;
+        post.innerHTML = origPostHtml;
+
+        var msg = (err && err.message) || 'Could not post load. Please check your connection and try again.';
+        CB.toast(msg, 'warn');
+
+        if (!errBox) {
+          errBox = document.createElement('div');
+          errBox.id = 'pl-error-msg';
+          errBox.style.marginTop = '1rem';
+          var wizardFoot = form.querySelector('.wizard-foot');
+          if (wizardFoot) wizardFoot.insertAdjacentElement('beforebegin', errBox);
+          else form.appendChild(errBox);
+        }
+        errBox.className = 'notice notice-warn';
+        errBox.innerHTML = '<i class="ri-error-warning-line"></i><div><strong>Could not post load:</strong> ' + esc(msg) + '</div>';
+        errBox.hidden = false;
+        errBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
-      if (!load || load.error) { post.disabled = false; CB.toast((load && load.error) || 'Could not post load', 'warn'); return; }
-      CB.toast('Load posted · ' + load.notified.length + ' carriers notified', 'truck');
-      window.location.href = 'load.html?id=' + load.id;
     }
   }());
   </script>

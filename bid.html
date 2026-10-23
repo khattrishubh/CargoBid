@@ -151,13 +151,14 @@
           ['Truck', tt.label + (l.need.count > 1 ? ' × ' + l.need.count : '')],
           ['Min capacity', f.tons(l.need.minCapacityTons)],
           ['Distance', f.km(l.distanceKm)],
-          ['Pickup', f.day(l.pickup.from) + ', ' + f.time(l.pickup.from) +
-            (l.pickup.flexible ? ' <span class="chip chip-xs">±' + l.pickup.flexDays + 'd</span>' : '')],
+          ['Pickup', (l.pickup && l.pickup.from)
+            ? (f.day(l.pickup.from) + ', ' + f.time(l.pickup.from) + (l.pickup.flexible ? ' <span class="chip chip-xs">±' + (l.pickup.flexDays || 0) + 'd</span>' : ''))
+            : 'Schedule not specified'],
           l.deliverBy ? ['Deliver by', f.day(l.deliverBy) + ', ' + f.time(l.deliverBy)] : null,
           ['Auction', l.mode === 'blind' ? 'Sealed bids' : 'Open (reverse)'],
           l.ceiling ? ['Ceiling', f.money(l.ceiling)] : null,
-          ['Pickup point', esc(l.origin.address || l.origin.city) + (l.origin.pincode ? ' · ' + esc(l.origin.pincode) : '')],
-          ['Drop point', esc(l.destination.address || l.destination.city) + (l.destination.pincode ? ' · ' + esc(l.destination.pincode) : '')]
+          ['Pickup point', esc((l.origin && (l.origin.address || l.origin.city)) || 'Not specified') + ((l.origin && l.origin.pincode) ? ' · ' + esc(l.origin.pincode) : '')],
+          ['Drop point', esc((l.destination && (l.destination.address || l.destination.city)) || 'Not specified') + ((l.destination && l.destination.pincode) ? ' · ' + esc(l.destination.pincode) : '')]
         ]) +
       '</div>';
     }

@@ -5,27 +5,44 @@ carriers bid them down in a real-time reverse auction; the shipper awards on pri
 trust, tracks the trip to delivery, and rates the carrier — which feeds the reliability score
 that shapes the next auction. Backhaul matching kills empty return runs.
 
-It is a **self-contained front-end demo**: no build step, no server, no accounts, no network
-calls for any app logic. Open `index.html` and everything runs in the browser, with all data
-kept in `localStorage`.
+CargoBid keeps its existing no-build-step HTML/CSS/JavaScript interface. The Express server
+serves the pages and provides the MongoDB-backed account and application-state APIs.
 
 ---
 
 ## Run it
 
-1. **Double-click `index.html`.** It opens in your default browser straight from `file://`.
-2. That's the whole setup. There is no `npm install`, no bundler, no backend.
+1. Install Node.js 18 or later and run `npm install`.
+2. Start MongoDB locally or create a MongoDB Atlas database.
+3. Copy `.env.example` to `.env`; set `MONGODB_URI` and replace `JWT_SECRET` with a random
+   secret of at least 32 characters. Keep `.env` private; it is excluded from Git.
+4. Run `npm start` and open <http://localhost:3000>.
+5. Run `npm test` for the API state validation tests.
 
 **Recommended:** any current Chrome, Edge, Firefox or Safari.
 
-**About the network:** the app's logic and data are 100% local — nothing is sent anywhere, and
-it works fully offline. The only external references are two CDN links for the webfont (Geist)
-and the icon set (Remixicon). With no internet the UI simply falls back to system fonts and the
-odd icon goes missing; every feature still works.
+The Express API connects to MongoDB at startup. If MongoDB or required environment settings are
+unavailable, the server exits with a configuration or connection error rather than pretending
+data was saved. The font and icon assets still use CDNs.
 
-**Where the data lives:** one `localStorage` key, `cargobid.v1`. To wipe it and return to the
-clean seeded world, open the **⚡ Demo** console (bottom-left on every page) →
-**Reset & reseed demo data**. Clearing your browser's site data for the file does the same.
+**Where the data lives:** account credentials are bcrypt hashes in MongoDB. The authenticated
+application state (loads, bids, fleet, trips, reviews, escrow/demo ledger, notifications and
+simulation data) is stored in MongoDB as a versioned snapshot; browser storage is used as a
+working cache and is refreshed from the server after sign-in. Demo reset updates that saved
+snapshot. API state reads and writes require an authenticated session.
+
+### Accounts and migration
+
+In development, the listed demo usernames accept `cargobid` on first sign-in. This convenience
+is disabled in production. New accounts need a unique username and a password of at least 10
+characters. For the first authenticated session, the existing deterministic browser seed is
+uploaded if the database has no saved application state; later sessions load that state from
+MongoDB. Existing browser profiles are not uploaded until a user signs in. Back up the MongoDB
+database before deploying or resetting demo data.
+
+Production deployment must set `NODE_ENV=production`, a unique long `JWT_SECRET`, a private
+MongoDB connection string, and HTTPS. Demo credentials are not production credentials. Use a
+managed MongoDB backup policy and restrict network access to the database.
 
 ---
 
@@ -130,7 +147,8 @@ hop between accounts anytime from the **⚡ Demo** console → **Sign in as**.
 - **No build step.** Plain HTML/CSS/JS. All behaviour hangs off one global, `CB`, assembled by
   classic `<script>` tags in a fixed order (`core → match → seed → sim → ui → console` + the
   page script). ES modules are avoided on purpose — they're blocked by CORS on `file://`.
-- **Persistence:** `localStorage` (key `cargobid.v1`) with an in-memory fallback.
+- **Persistence:** MongoDB through Mongoose; `localStorage` is a browser cache for current UI
+  behavior and the demo's working copy.
 - **Realtime:** `BroadcastChannel('cargobid')` with a `storage`-event fallback, so two tabs stay
   in sync live.
 - **Determinism:** a seeded PRNG and a virtual clock, so every run of the demo is reproducible.

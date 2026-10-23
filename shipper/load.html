@@ -17,16 +17,16 @@
   <a class="skip-link" href="#app-main">Skip to content</a>
   <div class="grain" aria-hidden="true"></div>
 
-  <script src="../assets/js/core.js"></script>
-  <script src="../assets/js/match.js"></script>
-  <script src="../assets/js/escrow.js"></script>
-  <script src="../assets/js/firewall.js"></script>
-  <script src="../assets/js/tracking.js"></script>
-  <script src="../assets/js/seed.js"></script>
+  <script src="../assets/js/core.js?v=3"></script>
+  <script src="../assets/js/match.js?v=3"></script>
+  <script src="../assets/js/escrow.js?v=3"></script>
+  <script src="../assets/js/firewall.js?v=3"></script>
+  <script src="../assets/js/tracking.js?v=3"></script>
+  <script src="../assets/js/seed.js?v=3"></script>
   <script src="../assets/js/sim.js?v=3"></script>
-  <script src="../assets/js/ui.js"></script>
-  <script src="../assets/js/console.js"></script>
-  <script src="../assets/js/shell.js"></script>
+  <script src="../assets/js/ui.js?v=3"></script>
+  <script src="../assets/js/console.js?v=3"></script>
+  <script src="../assets/js/shell.js?v=3"></script>
   <script>
   (function () {
     'use strict';
@@ -261,14 +261,15 @@
             ['Truck', tt.label + (l.need.count > 1 ? ' × ' + l.need.count : '')],
             ['Min capacity', f.tons(l.need.minCapacityTons)],
             ['Distance', f.km(l.distanceKm)],
-            ['Pickup', f.day(l.pickup.from) + ', ' + f.time(l.pickup.from) +
-              (l.pickup.flexible ? ' <span class="chip chip-xs">±' + l.pickup.flexDays + 'd</span>' : '')],
+            ['Pickup', (l.pickup && l.pickup.from)
+              ? (f.day(l.pickup.from) + ', ' + f.time(l.pickup.from) + (l.pickup.flexible ? ' <span class="chip chip-xs">±' + (l.pickup.flexDays || 0) + 'd</span>' : ''))
+              : 'Schedule not specified'],
             l.deliverBy ? ['Deliver by', f.day(l.deliverBy) + ', ' + f.time(l.deliverBy)] : null,
             ['Auction', isBlind ? 'Sealed bids' : 'Open (reverse)'],
             l.targetPrice ? ['Target', f.money(l.targetPrice)] : null,
             l.ceiling ? ['Ceiling', f.money(l.ceiling)] : null,
-            ['Pickup address', esc(l.origin.address || l.origin.city) + ' · ' + esc(l.origin.pincode || '')],
-            ['Drop address', esc(l.destination.address || l.destination.city) + ' · ' + esc(l.destination.pincode || '')]
+            ['Pickup address', esc((l.origin && (l.origin.address || l.origin.city)) || 'Not specified') + ((l.origin && l.origin.pincode) ? ' · ' + esc(l.origin.pincode) : '')],
+            ['Drop address', esc((l.destination && (l.destination.address || l.destination.city)) || 'Not specified') + ((l.destination && l.destination.pincode) ? ' · ' + esc(l.destination.pincode) : '')]
           ]) +
         '</div>';
 

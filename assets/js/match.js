@@ -123,6 +123,15 @@
     var fromHome = match.cityKm(transporter.homeBase, load.origin.city);
     var fromNow = match.cityKm(transporter.currentCity || transporter.homeBase, load.origin.city);
 
+    // If load has pickup coordinates, use haversine for precise geofence matching
+    if (load && load.origin && load.origin.lat != null && load.origin.lng != null && (Number(load.origin.lat) !== 0 || Number(load.origin.lng) !== 0)) {
+      var homeCity = CB.city(transporter.homeBase);
+      if (homeCity) fromHome = match.haversine(homeCity.lat, homeCity.lng, Number(load.origin.lat), Number(load.origin.lng));
+      var currentCityName = transporter.currentCity || transporter.homeBase;
+      var curCity = CB.city(currentCityName);
+      if (curCity) fromNow = match.haversine(curCity.lat, curCity.lng, Number(load.origin.lat), Number(load.origin.lng));
+    }
+
     var homeOk = fromHome != null && fromHome <= radius;
     var nowOk = fromNow != null && fromNow <= radius;
 

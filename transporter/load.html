@@ -17,16 +17,16 @@
   <a class="skip-link" href="#app-main">Skip to content</a>
   <div class="grain" aria-hidden="true"></div>
 
-  <script src="../assets/js/core.js"></script>
-  <script src="../assets/js/match.js"></script>
-  <script src="../assets/js/escrow.js"></script>
-  <script src="../assets/js/firewall.js"></script>
-  <script src="../assets/js/tracking.js"></script>
-  <script src="../assets/js/seed.js"></script>
-  <script src="../assets/js/sim.js"></script>
-  <script src="../assets/js/ui.js"></script>
-  <script src="../assets/js/console.js"></script>
-  <script src="../assets/js/shell.js"></script>
+  <script src="../assets/js/core.js?v=3"></script>
+  <script src="../assets/js/match.js?v=3"></script>
+  <script src="../assets/js/escrow.js?v=3"></script>
+  <script src="../assets/js/firewall.js?v=3"></script>
+  <script src="../assets/js/tracking.js?v=3"></script>
+  <script src="../assets/js/seed.js?v=3"></script>
+  <script src="../assets/js/sim.js?v=3"></script>
+  <script src="../assets/js/ui.js?v=3"></script>
+  <script src="../assets/js/console.js?v=3"></script>
+  <script src="../assets/js/shell.js?v=3"></script>
   <script>
   (function () {
     'use strict';
@@ -81,9 +81,10 @@
     /* ---- bid modal (lives outside <main>; live re-render is harmless) ---- */
     function openBidModal() {
       var l = q.load(loadId()); if (!l || l.status !== 'open') return;
+      if (CB.normalizeLoad) l = CB.normalizeLoad(l) || l;
       var eligible = match.eligibleTrucks(me.id, l);
       var existing = q.myBidOn(l.id, me.id);
-      var guide = match.priceGuide(l);
+      var guide = safe(function () { return match.priceGuide(l); }, { base: 25000, low: 22000, high: 28000, supply: 0, thin: true, perKm: null });
       var lowest = q.lowestBid(l.id);
       var floor = safe(function () { return match.floorPrice(l, me.id); }, 0);
 
@@ -108,10 +109,13 @@
           (tk.status === 'idle' ? ' · idle' : '') + '</option>';
       }).join('');
 
+      var oCity = (l.origin && l.origin.city) || (l.route && l.route.from) || l.from || 'Origin';
+      var dCity = (l.destination && l.destination.city) || (l.route && l.route.to) || l.to || 'Destination';
+
       var m = ui.modal({
         eyebrow: l.id + (l.mode === 'blind' ? ' · sealed bid' : ' · reverse auction'),
         title: existing ? 'Update your bid' : 'Place a bid',
-        subtitle: l.origin.city + ' → ' + l.destination.city + ' · ' + f.km(l.distanceKm),
+        subtitle: oCity + ' → ' + dCity + ' · ' + f.km(l.distanceKm || 0),
         size: 'sm',
         body:
           '<form id="bid-form" class="stack-sm" novalidate>' +
@@ -176,6 +180,7 @@
 
     function openCounterModal() {
       var l = q.load(loadId()); if (!l) return;
+      if (CB.normalizeLoad) l = CB.normalizeLoad(l) || l;
       var b = q.myBidOn(l.id, me.id); if (!b) return;
       var last = lastCounter(b);
       var start = last ? Math.round((last.amount + b.amount) / 2) : b.amount;
@@ -213,18 +218,50 @@
     }
 
     function render(ctx) {
+      try {
+        _doRender(ctx);
+      } catch (err) {
+        console.error('Error rendering transporter load:', err);
+        ctx.setTitle('Load ' + (loadId() || ''));
+        ctx.main.innerHTML =
+          '<nav class="breadcrumb"><a href="marketplace.html">Marketplace</a><i class="ri-arrow-right-s-line"></i><span>' + esc(loadId() || 'Load') + '</span></nav>' +
+          '<div class="notice notice-warn" style="margin-top:1rem"><i class="ri-alert-line"></i><div>' +
+            '<strong>Load information is incomplete.</strong> We encountered an issue displaying full details for this load.' +
+          '</div></div>' +
+          '<div class="card" style="margin-top:1rem">' +
+            '<p class="t-body">Some properties of this load record could not be processed safely.</p>' +
+            '<div style="margin-top:1rem"><a class="btn" href="marketplace.html"><i class="ri-arrow-left-line"></i>Back to marketplace</a></div>' +
+          '</div>';
+      }
+    }
+
+    function _doRender(ctx) {
       me = ctx.user;
-      var l = q.load(loadId());
-      if (!l) { notFound(); return; }
+      var raw = q.load(loadId());
+      if (!raw) { notFound(); return; }
 
-      ctx.setTitle(l.id);
-      ctx.setSubtitle(l.origin.city + ' → ' + l.destination.city);
+      var l = CB.normalizeLoad ? CB.normalizeLoad(raw) : raw;
+      if (!l) l = raw;
 
-      var bids = q.liveBidsFor(l.id);            // amount asc
+      // Identify whether essential fields were missing or incomplete
+      var hasOrigin = l.origin && l.origin.city;
+      var hasDest = l.destination && l.destination.city;
+      var hasMaterial = l.material && (l.material.name != null);
+      var hasNeed = l.need && l.need.truckType;
+      var hasPickup = l.pickup && (l.pickup.from != null);
+      var isIncomplete = !hasOrigin || !hasDest || !hasMaterial || !hasNeed || !hasPickup;
+
+      var oCity = (l.origin && l.origin.city) || (l.route && l.route.from) || l.from || 'Unknown origin';
+      var dCity = (l.destination && l.destination.city) || (l.route && l.route.to) || l.to || 'Unknown destination';
+
+      ctx.setTitle(l.id || 'Load');
+      ctx.setSubtitle(oCity + ' → ' + dCity);
+
+      var bids = q.liveBidsFor(l.id) || [];            // amount asc
       var myBid = q.myBidOn(l.id, me.id);
       var fit = safe(function () { return match.fit(me.id, l); }, { score: 0, reasons: [], blockers: [], reach: { inRange: false } });
-      var guide = match.priceGuide(l);
-      var tt = CB.truckType(l.need.truckType);
+      var guide = safe(function () { return match.priceGuide(l); }, { base: 25000, low: 22000, high: 28000, supply: 0, thin: true, perKm: null });
+      var tt = CB.truckType((l.need && l.need.truckType) ? l.need.truckType : 'open');
       var tp = q.transporter(me.id) || {};
       var bh = safe(function () { return match.backhaul(tp, l); }, { is: false });
       var trip = q.tripFor(l.id);
@@ -233,13 +270,18 @@
       var shipper = q.user(l.shipperId);
       var band = match.fitBand(fit.score);
 
+      /* Incomplete load warning banner */
+      var incompleteNotice = isIncomplete
+        ? '<div class="notice notice-warn" style="margin-bottom:1rem"><i class="ri-alert-line"></i><div><strong>Load information is incomplete.</strong> Some details for this load are missing or could not be verified.</div></div>'
+        : '';
+
       /* ---- main-column top: auction bar / banners ---- */
       var mainTop = '';
       if (l.status === 'open') {
         mainTop =
           '<div class="auction-bar">' +
             '<span class="pulse" aria-hidden="true"></span>' +
-            '<div><div class="auction-label">Bidding open</div>' + ui.countdown(l.bidCloseAt, 'Closes in ') + '</div>' +
+            '<div><div class="auction-label">Bidding open</div>' + (l.bidCloseAt ? ui.countdown(l.bidCloseAt, 'Closes in ') : 'Open') + '</div>' +
             '<div class="auction-sep"></div>' +
             '<div><div class="auction-label">' + (l.mode === 'blind' ? 'Sealed bids' : 'Bids') + '</div><strong style="font-size:1.125rem">' + bids.length + '</strong></div>' +
             (l.mode !== 'blind' && bids.length ? '<div class="auction-sep"></div><div><div class="auction-label">Leading</div><strong class="t-num" style="font-size:1.125rem">' + f.money(bids[0].amount) + '</strong></div>' : '') +
@@ -275,54 +317,69 @@
       var bidsHtml = bidsBlock(l, bids);
 
       /* ---- aside: price guide ---- */
-      var pinAmt = (l.mode !== 'blind' && bids.length) ? bids[0].amount : guide.base;
-      var span = Math.max(guide.high - guide.low, 1);
-      var pinPct = Math.max(3, Math.min(97, Math.round((pinAmt - guide.low) / span * 100)));
+      var pinAmt = (l.mode !== 'blind' && bids.length) ? bids[0].amount : (guide.base || 0);
+      var gLow = (guide.low != null) ? guide.low : pinAmt * 0.9;
+      var gHigh = (guide.high != null) ? guide.high : Math.max(gLow + 100, pinAmt * 1.15);
+      var span = Math.max(gHigh - gLow, 1);
+      var pinPct = Math.max(3, Math.min(97, Math.round((pinAmt - gLow) / span * 100)));
       var guideCard =
         '<div class="card guide">' +
           '<div class="row-between"><h3 style="font-size:1rem">Price guide</h3>' +
             (guide.thin ? '<span class="chip chip-xs chip-warn"><i class="ri-alert-line"></i>Thin market</span>'
-                        : '<span class="chip chip-xs chip-ok">' + guide.supply + ' carriers matched</span>') + '</div>' +
+                        : '<span class="chip chip-xs chip-ok">' + (guide.supply || 0) + ' carriers matched</span>') + '</div>' +
           '<div class="guide-scale"><span class="guide-pin" style="left:' + pinPct + '%" data-label="' +
             (l.mode !== 'blind' && bids.length ? 'Leading ' : 'Typical ') + f.moneyShort(pinAmt) + '"></span></div>' +
-          '<div class="guide-ends"><span>' + f.moneyShort(guide.low) + '</span><span>' + f.moneyShort(guide.high) + '</span></div>' +
-          '<p class="t-small" style="margin-top:.625rem">Typical for this lane: <strong>' + f.money(guide.base) + '</strong>' +
+          '<div class="guide-ends"><span>' + f.moneyShort(gLow) + '</span><span>' + f.moneyShort(gHigh) + '</span></div>' +
+          '<p class="t-small" style="margin-top:.625rem">Typical for this lane: <strong>' + f.money(guide.base || 0) + '</strong>' +
             (guide.perKm ? ' · ' + f.money(guide.perKm) + '/km' : '') + '</p>' +
         '</div>';
 
       /* ---- aside: backhaul ---- */
       var backhaulCard = bh.is
         ? '<div class="card"><h3 style="font-size:1rem;margin-bottom:.75rem">Backhaul opportunity</h3>' +
-            '<div class="backhaul-note"><i class="ri-arrow-go-back-line"></i><div>Delivering this ends within <strong>' + f.km(bh.dropsWithinKm) + '</strong> of ' + esc(bh.homeBase) +
-              ' — it covers <strong>' + bh.coverage + '%</strong> of the empty run home from ' + esc(bh.strandedAt) + '.</div></div>' +
+            '<div class="backhaul-note"><i class="ri-arrow-go-back-line"></i><div>Delivering this ends within <strong>' + f.km(bh.dropsWithinKm || 0) + '</strong> of ' + esc(bh.homeBase || '') +
+              ' — it covers <strong>' + (bh.coverage || 0) + '%</strong> of the empty run home from ' + esc(bh.strandedAt || '') + '.</div></div>' +
             ui.kv([
-              ['Home base', esc(bh.homeBase)],
-              ['Fleet now in', esc(bh.strandedAt)],
-              ['Empty return leg', f.km(bh.deadHeadKm) + ' · ' + f.money(bh.deadHeadCost)],
-              ['Gets you closer by', f.km(bh.closerBy)]
+              ['Home base', esc(bh.homeBase || '')],
+              ['Fleet now in', esc(bh.strandedAt || '')],
+              ['Empty return leg', f.km(bh.deadHeadKm || 0) + ' · ' + f.money(bh.deadHeadCost || 0)],
+              ['Gets you closer by', f.km(bh.closerBy || 0)]
             ]) +
           '</div>'
         : '';
 
       /* ---- aside: load details ---- */
-      var flagChips = ui.flagChips(l.material.flags);
+      var flagChips = (l.material && l.material.flags) ? ui.flagChips(l.material.flags) : '';
+      var matName = (l.material && l.material.name) ? l.material.name : 'Cargo';
+      var matWeight = (l.material && l.material.weightTons != null) ? l.material.weightTons : 0;
+      var matDims = (l.material && l.material.dims) ? l.material.dims : '';
+
+      var truckCount = (l.need && l.need.count) ? l.need.count : 1;
+      var minCap = (l.need && l.need.minCapacityTons != null) ? l.need.minCapacityTons : matWeight;
+
+      var pickupStr = (l.pickup && l.pickup.from)
+        ? (f.day(l.pickup.from) + ', ' + f.time(l.pickup.from) + (l.pickup.flexible ? ' <span class="chip chip-xs">±' + (l.pickup.flexDays || 0) + 'd</span>' : ''))
+        : '<span style="color:var(--ink-3)">Schedule not specified</span>';
+
+      var originAddress = (l.origin && (l.origin.address || l.origin.city)) ? (esc(l.origin.address || l.origin.city) + ((l.origin && l.origin.pincode) ? ' · ' + esc(l.origin.pincode) : '')) : 'Not specified';
+      var destAddress = (l.destination && (l.destination.address || l.destination.city)) ? (esc(l.destination.address || l.destination.city) + ((l.destination && l.destination.pincode) ? ' · ' + esc(l.destination.pincode) : '')) : 'Not specified';
+
       var detailCard =
         '<div class="card"><h3 style="font-size:1rem;margin-bottom:.75rem">Load details</h3>' +
           ui.kv([
-            ['Material', esc(l.material.name)],
-            ['Weight', f.tons(l.material.weightTons)],
-            l.material.dims ? ['Dimensions', esc(l.material.dims)] : null,
+            ['Material', esc(matName)],
+            ['Weight', f.tons(matWeight)],
+            matDims ? ['Dimensions', esc(matDims)] : null,
             flagChips ? ['Handling', flagChips] : null,
-            ['Truck', tt.label + (l.need.count > 1 ? ' × ' + l.need.count : '')],
-            ['Min capacity', f.tons(l.need.minCapacityTons)],
-            ['Distance', f.km(l.distanceKm)],
-            ['Pickup', f.day(l.pickup.from) + ', ' + f.time(l.pickup.from) +
-              (l.pickup.flexible ? ' <span class="chip chip-xs">±' + l.pickup.flexDays + 'd</span>' : '')],
+            ['Truck', tt.label + (truckCount > 1 ? ' × ' + truckCount : '')],
+            ['Min capacity', f.tons(minCap)],
+            ['Distance', f.km(l.distanceKm || 0)],
+            ['Pickup', pickupStr],
             l.deliverBy ? ['Deliver by', f.day(l.deliverBy) + ', ' + f.time(l.deliverBy)] : null,
             ['Auction', l.mode === 'blind' ? 'Sealed bids' : 'Open (reverse)'],
             l.ceiling ? ['Ceiling', f.money(l.ceiling)] : null,
-            ['Pickup', esc(l.origin.address || l.origin.city) + (l.origin.pincode ? ' · ' + esc(l.origin.pincode) : '')],
-            ['Drop', esc(l.destination.address || l.destination.city) + (l.destination.pincode ? ' · ' + esc(l.destination.pincode) : '')]
+            ['Pickup point', originAddress],
+            ['Drop point', destAddress]
           ]) +
         '</div>';
 
@@ -333,19 +390,20 @@
             '<div style="min-width:0"><div style="font-weight:600">' + esc(shipper ? (shipper.company || shipper.name) : 'Shipper') + '</div>' +
             '<div class="t-small">' + esc(shipper ? (shipper.name + (shipper.city ? ' · ' + shipper.city : '')) : '') + '</div></div>' +
           '</div>' +
-          '<a class="btn btn-outline btn-block" style="margin-top:.85rem" href="messages.html?load=' + l.id + '&t=' + me.id + '"><i class="ri-chat-3-line"></i>Message shipper</a>' +
+          '<a class="btn btn-outline btn-block" style="margin-top:.85rem" href="messages.html?load=' + esc(l.id) + '&t=' + esc(me.id) + '"><i class="ri-chat-3-line"></i>Message shipper</a>' +
         '</div>';
 
       ctx.main.innerHTML =
-        '<nav class="breadcrumb"><a href="marketplace.html">Marketplace</a><i class="ri-arrow-right-s-line"></i><span>' + l.id + '</span></nav>' +
+        '<nav class="breadcrumb"><a href="marketplace.html">Marketplace</a><i class="ri-arrow-right-s-line"></i><span>' + esc(l.id) + '</span></nav>' +
 
         '<div class="page-head"><div class="page-head-text">' +
           '<h2>' + ui.route(l) + '</h2>' +
-          '<p class="t-lead">' + esc(l.title || l.material.name) + ' · ' + f.tons(l.material.weightTons) + ' · ' + esc(tt.label) + '</p>' +
+          '<p class="t-lead">' + esc(l.title || matName) + ' · ' + f.tons(matWeight) + ' · ' + esc(tt.label) + '</p>' +
         '</div><div class="page-actions">' + ui.statusChip(l.status) +
           '<span class="fit-badge fit-' + CB.score.band(fit.score).key + '"><i class="ri-focus-3-line"></i>' + fit.score + ' · ' + esc(band.label) + '</span>' +
         '</div></div>' +
 
+        incompleteNotice +
         mainTop +
 
         '<div class="split" style="margin-top:var(--s-5)">' +

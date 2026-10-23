@@ -51,16 +51,16 @@ click any row to auto-fill the form, then press "Sign in".
 ------------------------------------------------------------------------
   NOTES
 ------------------------------------------------------------------------
-  • This is a front-end demo: there is no real authentication. The
-    "password" is a shared demo value so the sign-in form behaves like a
-    normal one. Any account signs in instantly.
+  • In local development, demo accounts authenticate against the Express API
+    and password hashes are stored in MongoDB. The shared password is a demo
+    convenience only. Demo-account creation on first sign-in is disabled in
+    production.
 
   • You can also switch accounts at any time WITHOUT logging out, from the
     floating "⚡ Demo" button (bottom-left of every page) -> "Sign in as".
 
-  • "Create account" on the sign-in page makes a brand-new empty account
-    (shipper or transporter) so you can see the first-run/onboarding view.
-    It does not affect the seeded accounts above.
+  • "Create account" makes a new shipper or transporter account with a
+    unique username and password. The account is stored in MongoDB.
 
   • To wipe everything back to this clean seeded state: open the "⚡ Demo"
     console -> "Reset & reseed demo data".

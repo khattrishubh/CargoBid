@@ -13,6 +13,220 @@
 
   var CB = (window.CB = window.CB || {});
 
+  /* Same-origin API bridge. Browser storage is a fast cache; authenticated
+     application snapshots are loaded from and persisted to MongoDB. */
+  CB.api = {
+    enabled: /^https?:$/.test(location.protocol), authenticated: false, revision: 0, syncing: false, pendingPersist: null, dirty: false, persistTimer: null,
+    request: function (path, options) {
+      options = options || {};
+      options.credentials = 'same-origin';
+      options.headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+      return fetch('/api' + path, options).then(function (res) {
+        if (res.status === 204) return null;
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          if (!res.ok) { var err = new Error(body.error || 'API request failed'); err.status = res.status; throw err; }
+          return body;
+        });
+      });
+    },
+    login: function (username, password) {
+      if (!CB.api.enabled) return Promise.reject(new Error('Run CargoBid with the Express server to sign in.'));
+      return CB.api.request('/auth/login', { method: 'POST', body: JSON.stringify({ username: username, password: password }) })
+        .then(function (data) { CB.api.authenticated = true; return data; });
+    },
+    register: function (data) {
+      return CB.api.request('/auth/register', { method: 'POST', body: JSON.stringify(data) })
+        .then(function (response) { CB.api.authenticated = true; return response; });
+    },
+    /* Merge local user profiles into a remote state snapshot.
+       Remote DB may have sparse user records (id+role only) that were saved
+       during an early session before the full seed was pushed.  We patch any
+       remote user that is missing a name with the richer local copy so the
+       shell never renders "undefined" and CB.auth.require() never fails on
+       a valid session. */
+    _mergeUsers: function (next) {
+      var localUsers = (CB.db && CB.db.users) || [];
+      if (!next) return;
+      if (!next.users) next.users = [];
+      for (var i = 0; i < next.users.length; i++) {
+        var ru = next.users[i];
+        if (ru && ru.id && !ru.name) {
+          for (var j = 0; j < localUsers.length; j++) {
+            if (localUsers[j].id === ru.id && localUsers[j].name) {
+              next.users[i] = Object.assign({}, localUsers[j], ru,
+                { name: localUsers[j].name, company: localUsers[j].company,
+                  city: localUsers[j].city, avatarSeed: localUsers[j].avatarSeed || ru.id });
+              break;
+            }
+          }
+        }
+      }
+      /* Ensure any local users not in remote are preserved */
+      for (var lu = 0; lu < localUsers.length; lu++) {
+        var localU = localUsers[lu];
+        if (!localU || !localU.id) continue;
+        var exists = false;
+        for (var nu = 0; nu < next.users.length; nu++) {
+          if (next.users[nu] && next.users[nu].id === localU.id) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          next.users.push(localU);
+        }
+      }
+      /* Preserve shippers and transporters from local */
+      if (!next.shippers || !next.shippers.length) {
+        if (CB.db && CB.db.shippers && CB.db.shippers.length) next.shippers = CB.db.shippers.slice();
+      } else if (CB.db && Array.isArray(CB.db.shippers)) {
+        for (var ls = 0; ls < CB.db.shippers.length; ls++) {
+          var sp = CB.db.shippers[ls];
+          if (sp && sp.userId && !next.shippers.some(function (s) { return s && s.userId === sp.userId; })) {
+            next.shippers.push(sp);
+          }
+        }
+      }
+
+      if (!next.transporters || !next.transporters.length) {
+        if (CB.db && CB.db.transporters && CB.db.transporters.length) next.transporters = CB.db.transporters.slice();
+      } else if (CB.db && Array.isArray(CB.db.transporters)) {
+        for (var lt = 0; lt < CB.db.transporters.length; lt++) {
+          var tp = CB.db.transporters[lt];
+          if (tp && tp.userId && !next.transporters.some(function (t) { return t && t.userId === tp.userId; })) {
+            next.transporters.push(tp);
+          }
+        }
+      }
+
+      if ((!next.trucks || !next.trucks.length) && CB.db && CB.db.trucks && CB.db.trucks.length)
+        next.trucks = CB.db.trucks;
+      /* Strip any stub/malformed load records that are missing the required
+         nested objects.  These were saved by old buggy sessions and crash the
+         dashboard and marketplace when they try to read l.material.name etc. */
+      if (next.loads) {
+        next.loads = next.loads.filter(function (l) {
+          return l && l.id && l.status && l.shipperId &&
+            l.material && typeof l.material.name === 'string' &&
+            l.origin && typeof l.origin.city === 'string' &&
+            l.destination && typeof l.destination.city === 'string' &&
+            l.need && l.need.truckType;
+        });
+      }
+    },
+    sync: function () {
+      if (!CB.api.enabled || !CB.api.authenticated || CB.api.syncing) return Promise.resolve();
+      CB.api.syncing = true;
+      return CB.api.request('/state').then(function (remote) {
+        CB.api.revision = remote.revision;
+        var previousSession = CB.db.session && CB.db.session.userId;
+        var next = (CB.normalizeState && remote.data) ? CB.normalizeState(remote.data) : remote.data;
+        if (!next) {
+          console.warn('CargoBid: received unrepairable state from server');
+          return;
+        }
+        /* Preserve active session across the DB swap. */
+        if (previousSession) next.session = Object.assign({}, next.session, { userId: previousSession });
+        /* Patch sparse user records with richer local data before adopting. */
+        CB.api._mergeUsers(next);
+        CB.db = next;
+        CB.api.dbConnected = true;
+        CB.save({ now: true, silent: true, remote: false });
+        CB.emit('change');
+      }).catch(function (err) {
+        if (err.status === 404) return CB.api.persist();
+        if (err.status === 409) {
+          return CB.api.request('/state').then(function (latest) {
+            CB.api.dbConnected = true;
+            CB.api.revision = latest.revision;
+            var activeUser = CB.db.session && CB.db.session.userId;
+            var next = (CB.normalizeState && latest.data) ? CB.normalizeState(latest.data) : latest.data;
+            if (next) {
+              CB.api._mergeUsers(next);
+              CB.db = next;
+              if (activeUser) CB.db.session.userId = activeUser;
+              CB.save({ now: true, silent: true, remote: false });
+              CB.emit('change');
+            }
+          }).catch(function () {});
+        }
+        if (err.status === 503) {
+          CB.api.dbConnected = false;
+          CB.api.dirty = false;
+          if (CB.api.persistTimer) { clearTimeout(CB.api.persistTimer); CB.api.persistTimer = null; }
+          console.warn('CargoBid: database is disconnected.');
+          return;
+        }
+        if (err.status !== 401) console.warn('CargoBid: database sync failed:', err.message);
+      }).finally(function () { CB.api.syncing = false; });
+    },
+    persist: function () {
+      if (!CB.api.enabled || !CB.api.authenticated) return Promise.resolve();
+      if (CB.api.dbConnected === false) return Promise.resolve();
+      if (CB.api.pendingPersist) { CB.api.dirty = true; return CB.api.pendingPersist; }
+      if (CB.api.persistTimer) clearTimeout(CB.api.persistTimer);
+      CB.api.persistTimer = setTimeout(function () {
+        CB.api.persistTimer = null;
+        if (CB.normalizeState) {
+          CB.db = CB.normalizeState(CB.db) || CB.emptyDb();
+        }
+        CB.api.pendingPersist = CB.api.request('/state', { method: 'PUT', body: JSON.stringify({ data: CB.db, revision: CB.api.revision }) })
+          .then(function (result) {
+            CB.api.dbConnected = true;
+            CB.api.revision = result.revision;
+          })
+          .catch(function (err) {
+            if (err.status === 409) return CB.api.sync();
+            if (err.status === 503) {
+              CB.api.dbConnected = false;
+              CB.api.dirty = false;
+              console.warn('CargoBid: database save failed: Database is disconnected. Saves paused.');
+              if (CB.toast) CB.toast('Database disconnected. Saves paused.', 'warn');
+              return;
+            }
+            console.warn('CargoBid: database save failed:', err.message);
+          })
+          .finally(function () {
+            CB.api.pendingPersist = null;
+            if (CB.api.dirty && CB.api.dbConnected !== false) {
+              CB.api.dirty = false;
+              CB.api.persist();
+            }
+          });
+      }, 250);
+      return Promise.resolve();
+    },
+    /* Save profile fields to the server (name, company, city, location, phone, email).
+       Also updates the local user record and saves to localStorage. */
+    updateProfile: function (fields) {
+      if (!CB.api.enabled || !CB.api.authenticated) {
+        /* Offline fallback: just update local store */
+        var me = CB.auth.user();
+        if (me) {
+          var allowed = ['name', 'company', 'city', 'location', 'phone', 'email'];
+          allowed.forEach(function (k) { if (fields[k] !== undefined) me[k] = fields[k]; });
+          CB.save();
+          CB.emit('change');
+        }
+        return Promise.resolve({ offline: true });
+      }
+      return CB.api.request('/auth/profile', { method: 'PUT', body: JSON.stringify(fields) })
+        .then(function (data) {
+          if (data && data.user) {
+            var local = CB.q && CB.q.user && CB.q.user(data.user.id);
+            if (local) {
+              ['name', 'company', 'city', 'location', 'phone', 'email'].forEach(function (k) {
+                if (data.user[k] !== undefined) local[k] = data.user[k];
+              });
+            }
+            CB.save();
+            CB.emit('change');
+          }
+          return data;
+        });
+    }
+  };
+
   CB.VERSION = 1;
   CB.KEY = 'cargobid.v1';
   CB.LEADER_KEY = 'cargobid.leader';
@@ -379,17 +593,367 @@
     return (window.performance && performance.now) ? performance.now() : Date.now();
   }
 
+  /* ------------------------------------------------------------------------
+     SCHEMA VALIDATION & NORMALIZATION
+     ------------------------------------------------------------------------ */
+
+  CB.DEFAULT_SEQ = {
+    load: 1040, bid: 8800, trip: 200, thread: 500, msg: 9000, review: 700, notif: 4000, truck: 300, dispute: 100, user: 100
+  };
+
+  CB.COLLECTIONS = [
+    'users', 'shippers', 'transporters', 'trucks', 'loads',
+    'bids', 'threads', 'messages', 'trips', 'reviews',
+    'notifs', 'events', 'disputes'
+  ];
+
+  CB.extractMaxNumericId = function (records) {
+    var max = 0;
+    if (!Array.isArray(records)) return max;
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      if (!r) continue;
+      var id = typeof r === 'string' ? r : (r.id || r._id || r.userId);
+      if (typeof id === 'string') {
+        var match = id.match(/(\d+)(?!.*\d)/);
+        if (match) {
+          var num = parseInt(match[1], 10);
+          if (!isNaN(num) && num > max) max = num;
+        }
+      }
+    }
+    return max;
+  };
+
+  CB.deriveSafeCounters = function (data) {
+    var derived = {};
+    if (!data || typeof data !== 'object') {
+      return Object.assign({}, CB.DEFAULT_SEQ);
+    }
+    derived.load = CB.extractMaxNumericId(data.loads);
+    var allBids = Array.isArray(data.bids) ? data.bids.slice() : [];
+    if (Array.isArray(data.loads)) {
+      for (var i = 0; i < data.loads.length; i++) {
+        var l = data.loads[i];
+        if (l && Array.isArray(l.bids)) allBids = allBids.concat(l.bids);
+      }
+    }
+    derived.bid = CB.extractMaxNumericId(allBids);
+    derived.trip = CB.extractMaxNumericId(data.trips);
+    derived.thread = CB.extractMaxNumericId(data.threads);
+    var allMsgs = Array.isArray(data.messages) ? data.messages.slice() : [];
+    if (Array.isArray(data.threads)) {
+      for (var j = 0; j < data.threads.length; j++) {
+        var th = data.threads[j];
+        if (th && Array.isArray(th.messages)) allMsgs = allMsgs.concat(th.messages);
+      }
+    }
+    derived.msg = CB.extractMaxNumericId(allMsgs);
+    derived.review = CB.extractMaxNumericId(data.reviews);
+    derived.notif = CB.extractMaxNumericId(data.notifs);
+    derived.truck = CB.extractMaxNumericId(data.trucks);
+    derived.dispute = CB.extractMaxNumericId(data.disputes);
+    derived.user = CB.extractMaxNumericId(data.users);
+    return derived;
+  };
+
+  CB.normalizeClock = function (rawClock) {
+    var now = Date.now();
+    if (typeof rawClock === 'number' && !isNaN(rawClock) && rawClock > 0) {
+      return { t: Math.round(rawClock), speed: 1 };
+    }
+    if (rawClock && typeof rawClock === 'object' && !Array.isArray(rawClock)) {
+      var t = Number(rawClock.t);
+      if (isNaN(t) || t <= 0) t = now;
+      var speed = Number(rawClock.speed);
+      if (isNaN(speed) || speed < 0 || speed > 60) speed = 1;
+      return { t: Math.round(t), speed: speed };
+    }
+    return { t: now, speed: 1 };
+  };
+
+  CB.normalizeSeq = function (rawSeq, collections) {
+    var derived = CB.deriveSafeCounters(collections);
+    var out = {};
+    var seqObj = (rawSeq && typeof rawSeq === 'object' && !Array.isArray(rawSeq)) ? rawSeq : {};
+    var keys = Object.keys(CB.DEFAULT_SEQ);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var val = Number(seqObj[k]);
+      var minVal = Math.max(CB.DEFAULT_SEQ[k], derived[k] || 0);
+      if (!isNaN(val) && val >= minVal) {
+        out[k] = Math.floor(val);
+      } else {
+        out[k] = minVal;
+      }
+    }
+    for (var sk in seqObj) {
+      if (out[sk] === undefined) {
+        var sval = Number(seqObj[sk]);
+        if (!isNaN(sval) && sval >= 0) out[sk] = Math.floor(sval);
+      }
+    }
+    return out;
+  };
+
+  CB.normalizeSession = function (rawSession, users) {
+    if (!rawSession || typeof rawSession !== 'object' || Array.isArray(rawSession)) {
+      return { userId: null };
+    }
+    var uid = rawSession.userId;
+    if (uid == null || typeof uid !== 'string' || !uid.trim()) {
+      return { userId: null };
+    }
+    var trimmed = uid.trim();
+    return { userId: trimmed };
+  };
+
+  CB.normalizeLoad = function (raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+    var now = CB.clock ? CB.clock.now() : Date.now();
+    var id = String(raw.id || '').trim();
+    if (!id) return null;
+
+    // 1. Origin / Pickup Location
+    var rawOrig = (raw.origin && typeof raw.origin === 'object') ? raw.origin : {};
+    var origCityStr = typeof raw.origin === 'string' ? raw.origin : '';
+    var origRouteStr = (raw.route && typeof raw.route === 'object') ? raw.route.from : '';
+    var originCity = String(rawOrig.city || raw.originCity || origRouteStr || raw.from || origCityStr || 'Jaipur').trim();
+
+    var oCityInfo = (CB.city && CB.city(originCity)) || {};
+    var originState = String(rawOrig.state || raw.originState || oCityInfo.state || '').trim();
+    var originAddress = String(rawOrig.address || raw.originAddress || raw.originAddr || raw.pickupAddress || '').trim();
+    var originPincode = String(rawOrig.pincode || raw.originPincode || raw.originPin || '').trim();
+    var originLat = (rawOrig.lat != null && !isNaN(Number(rawOrig.lat))) ? Number(rawOrig.lat) : (oCityInfo.lat || 0);
+    var originLng = (rawOrig.lng != null && !isNaN(Number(rawOrig.lng))) ? Number(rawOrig.lng) : (oCityInfo.lng || 0);
+
+    // 2. Destination / Drop Location
+    var rawDest = (raw.destination && typeof raw.destination === 'object') ? raw.destination : {};
+    var destCityStr = typeof raw.destination === 'string' ? raw.destination : '';
+    var destRouteStr = (raw.route && typeof raw.route === 'object') ? raw.route.to : '';
+    var destCity = String(rawDest.city || raw.destinationCity || raw.destCity || destRouteStr || raw.to || destCityStr || 'Delhi').trim();
+
+    var dCityInfo = (CB.city && CB.city(destCity)) || {};
+    var destState = String(rawDest.state || raw.destinationState || dCityInfo.state || '').trim();
+    var destAddress = String(rawDest.address || raw.destinationAddress || raw.destAddr || raw.dropAddress || '').trim();
+    var destPincode = String(rawDest.pincode || raw.destinationPincode || raw.destPin || '').trim();
+    var destLat = (rawDest.lat != null && !isNaN(Number(rawDest.lat))) ? Number(rawDest.lat) : (dCityInfo.lat || 0);
+    var destLng = (rawDest.lng != null && !isNaN(Number(rawDest.lng))) ? Number(rawDest.lng) : (dCityInfo.lng || 0);
+
+    // 3. Material / Cargo Requirements
+    var rawMat = (raw.material && typeof raw.material === 'object') ? raw.material : {};
+    var matStr = typeof raw.material === 'string' ? raw.material : '';
+    var matName = String(rawMat.name || matStr || raw.materialName || raw.matName || raw.title || 'General freight').trim();
+    var matCategory = String(rawMat.category || raw.category || raw.matCat || 'General freight').trim();
+    var rawWeight = rawMat.weightTons != null ? rawMat.weightTons : (raw.weightTons != null ? raw.weightTons : raw.tons);
+    var weightTons = (Number(rawWeight) > 0 && isFinite(Number(rawWeight))) ? Number(rawWeight) : 1;
+    var dims = String(rawMat.dims || raw.dims || '').trim();
+    var flags = (rawMat.flags && typeof rawMat.flags === 'object' && !Array.isArray(rawMat.flags)) ? rawMat.flags : (raw.flags || {});
+
+    // 4. Truck Requirements
+    var rawNeed = (raw.need && typeof raw.need === 'object') ? raw.need : {};
+    var needStr = typeof raw.need === 'string' ? raw.need : '';
+    var truckType = String(rawNeed.truckType || needStr || raw.truckType || 'open').toLowerCase().trim();
+    var VALID_TRUCK_TYPES = ['open', 'container', 'reefer', 'trailer', 'tipper'];
+    if (VALID_TRUCK_TYPES.indexOf(truckType) === -1) truckType = 'open';
+    var minCap = Number(rawNeed.minCapacityTons != null ? rawNeed.minCapacityTons : (raw.minCap != null ? raw.minCap : weightTons)) || weightTons;
+    var bodyFt = rawNeed.bodyFt != null ? Number(rawNeed.bodyFt) : (raw.bodyFt != null ? Number(raw.bodyFt) : null);
+    var count = Math.max(1, parseInt(rawNeed.count || raw.count || 1, 10));
+
+    // 5. Pickup Timing & Flexibility
+    var rawPickup = (raw.pickup && typeof raw.pickup === 'object') ? raw.pickup : {};
+    var pickFrom = Number(rawPickup.from || raw.pickupFrom || raw.pickFrom || raw.pickupDate || raw.pickupAt || raw.createdAt || raw.postedAt);
+    if (!isFinite(pickFrom) || pickFrom <= 0) {
+      pickFrom = now + (CB.clock ? CB.clock.hours(2) : 7200000);
+    }
+    var pickTo = Number(rawPickup.to || raw.pickupTo || raw.pickTo);
+    if (!isFinite(pickTo) || pickTo < pickFrom) {
+      pickTo = pickFrom + (CB.clock ? CB.clock.hours(4) : 14400000);
+    }
+    var flexible = Boolean(rawPickup.flexible || raw.flexible);
+    var flexDays = Number(rawPickup.flexDays || raw.flexDays) || 0;
+
+    // 6. Timestamps, Auction Mode, and Status
+    var createdAt = Number(raw.createdAt || raw.postedAt || now);
+    var postedAt = createdAt;
+    var bidCloseAt = Number(raw.bidCloseAt || (createdAt + (CB.clock ? CB.clock.hours(6) : 21600000)));
+    var deliverBy = raw.deliverBy ? Number(raw.deliverBy) : null;
+    var VALID_STATUSES = ['open', 'closed', 'awarded', 'in-transit', 'delivered', 'cancelled'];
+    var status = VALID_STATUSES.indexOf(raw.status) !== -1 ? raw.status : 'open';
+    var mode = raw.mode === 'blind' ? 'blind' : 'open';
+    var ceiling = (raw.ceiling != null && Number(raw.ceiling) > 0) ? Number(raw.ceiling) : null;
+    var targetPrice = (raw.targetPrice != null && Number(raw.targetPrice) > 0) ? Number(raw.targetPrice) : null;
+    var awardedBidId = raw.awardedBidId ? String(raw.awardedBidId) : null;
+    var views = Math.max(0, parseInt(raw.views || 0, 10));
+    var notified = Array.isArray(raw.notified) ? raw.notified.filter(function (x) { return typeof x === 'string'; }) : [];
+
+    // 7. Distance
+    var distanceKm = Number(raw.distanceKm);
+    if (!isFinite(distanceKm) || distanceKm <= 0) {
+      distanceKm = CB.match ? CB.match.roadKm(originCity, destCity) : 250;
+    }
+
+    return {
+      id: id,
+      shipperId: String(raw.shipperId || 'U-S01').trim(),
+      title: String(raw.title || matName).trim(),
+      origin: {
+        city: originCity,
+        state: originState,
+        pincode: originPincode,
+        address: originAddress,
+        lat: originLat,
+        lng: originLng
+      },
+      destination: {
+        city: destCity,
+        state: destState,
+        pincode: destPincode,
+        address: destAddress,
+        lat: destLat,
+        lng: destLng
+      },
+      route: {
+        from: originCity,
+        to: destCity
+      },
+      distanceKm: distanceKm,
+      material: {
+        name: matName,
+        category: matCategory,
+        weightTons: weightTons,
+        dims: dims,
+        flags: flags
+      },
+      need: {
+        truckType: truckType,
+        minCapacityTons: minCap,
+        bodyFt: bodyFt,
+        count: count
+      },
+      pickup: {
+        from: pickFrom,
+        to: pickTo,
+        flexible: flexible,
+        flexDays: flexDays
+      },
+      deliverBy: deliverBy,
+      mode: mode,
+      targetPrice: targetPrice,
+      ceiling: ceiling,
+      bidCloseAt: bidCloseAt,
+      status: status,
+      awardedBidId: awardedBidId,
+      notified: notified,
+      views: views,
+      createdAt: createdAt,
+      postedAt: postedAt
+    };
+  };
+
+  CB.normalizeState = function (data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return null;
+    }
+    var out = {};
+    out.v = 1;
+    out.clock = CB.normalizeClock(data.clock);
+
+    for (var i = 0; i < CB.COLLECTIONS.length; i++) {
+      var col = CB.COLLECTIONS[i];
+      if (Array.isArray(data[col])) {
+        out[col] = data[col].filter(function (item) { return item && typeof item === 'object'; });
+      } else {
+        out[col] = [];
+      }
+    }
+
+    if (Array.isArray(out.loads)) {
+      out.loads = out.loads.map(CB.normalizeLoad).filter(Boolean);
+    }
+
+    if (Array.isArray(out.trucks)) {
+      for (var t = 0; t < out.trucks.length; t++) {
+        var tk = out.trucks[t];
+        if (!tk) continue;
+        if (!tk.ownerId && tk.transporterId) tk.ownerId = tk.transporterId;
+        if (!tk.transporterId && tk.ownerId) tk.transporterId = tk.ownerId;
+        if (!tk.regNo && tk.vehicleNumber) tk.regNo = tk.vehicleNumber;
+        if (!tk.vehicleNumber && tk.regNo) tk.vehicleNumber = tk.regNo;
+        if (tk.capacityTons == null && tk.capacity != null) tk.capacityTons = Number(tk.capacity) || 9;
+        if (tk.capacity == null && tk.capacityTons != null) tk.capacity = tk.capacityTons;
+        if (!tk.type) tk.type = 'open';
+        if (!tk.status) tk.status = 'idle';
+        if (!tk.currentCity && tk.city) tk.currentCity = tk.city;
+      }
+    }
+
+    var WIDE_RADIUS = { 'U-T01': 400, 'U-T02': 400, 'U-T03': 400 };
+    if (Array.isArray(out.transporters)) {
+      out.transporters.forEach(function (tr) {
+        if (tr && WIDE_RADIUS[tr.userId] && tr.radiusKm < WIDE_RADIUS[tr.userId]) {
+          tr.radiusKm = WIDE_RADIUS[tr.userId];
+        }
+      });
+    }
+
+    out.seq = CB.normalizeSeq(data.seq, out);
+    out.session = CB.normalizeSession(data.session, out.users);
+    return out;
+  };
+
+  CB.validateState = function (data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return 'State must be an object.';
+    if (data.v !== 1) return 'State version must be 1.';
+    if (!data.clock || typeof data.clock !== 'object' || Array.isArray(data.clock)) return 'State clock must be an object.';
+    if (typeof data.clock.t !== 'number' || isNaN(data.clock.t) || data.clock.t <= 0) return 'State clock.t must be a positive timestamp.';
+    if (typeof data.clock.speed !== 'number' || isNaN(data.clock.speed) || data.clock.speed < 0 || data.clock.speed > 60) return 'State clock.speed must be between 0 and 60.';
+    if (!data.session || typeof data.session !== 'object' || Array.isArray(data.session)) return 'State session must be an object.';
+    if (data.session.userId !== null && typeof data.session.userId !== 'string') return 'State session.userId must be string or null.';
+    if (!data.seq || typeof data.seq !== 'object' || Array.isArray(data.seq)) return 'State seq must be an object.';
+    var reqKeys = ['load', 'bid', 'trip', 'thread', 'msg', 'review', 'notif', 'truck', 'dispute'];
+    for (var i = 0; i < reqKeys.length; i++) {
+      var k = reqKeys[i];
+      if (typeof data.seq[k] !== 'number' || isNaN(data.seq[k]) || data.seq[k] < 0) return 'State seq.' + k + ' must be non-negative number.';
+    }
+    for (var j = 0; j < CB.COLLECTIONS.length; j++) {
+      if (!Array.isArray(data[CB.COLLECTIONS[j]])) return 'State collection ' + CB.COLLECTIONS[j] + ' must be an array.';
+    }
+    return null;
+  };
+
   CB.clock = {
     SPEEDS: [0, 1, 5, 20, 60],
 
-    now: function () {
+    _ensureClock: function () {
+      if (!CB.db || typeof CB.db !== 'object') {
+        CB.db = CB.emptyDb();
+      }
       var c = CB.db.clock;
+      if (typeof c === 'number' && !isNaN(c) && c > 0) {
+        CB.db.clock = { t: Math.round(c), speed: 1 };
+      } else if (!c || typeof c !== 'object' || Array.isArray(c)) {
+        CB.db.clock = { t: Date.now(), speed: 1 };
+      } else {
+        if (typeof c.t !== 'number' || isNaN(c.t) || c.t <= 0) {
+          c.t = Date.now();
+        }
+        if (typeof c.speed !== 'number' || isNaN(c.speed) || c.speed < 0 || c.speed > 60) {
+          c.speed = 1;
+        }
+      }
+      return CB.db.clock;
+    },
+
+    now: function () {
+      var c = CB.clock._ensureClock();
       return Math.round(c.t + (realNow() - anchorReal) * c.speed);
     },
 
     /* Fold interpolated drift back into stored time. Call before any write. */
     commit: function () {
-      var c = CB.db.clock;
+      var c = CB.clock._ensureClock();
       var r = realNow();
       c.t = Math.round(c.t + (r - anchorReal) * c.speed);
       anchorReal = r;
@@ -398,19 +962,22 @@
 
     setSpeed: function (mult) {
       CB.clock.commit();
-      CB.db.clock.speed = mult;
+      var c = CB.clock._ensureClock();
+      c.speed = (typeof mult === 'number' && !isNaN(mult) && mult >= 0 && mult <= 60) ? mult : 1;
       CB.save();
-      CB.emit('clock:speed', mult);
+      CB.emit('clock:speed', c.speed);
     },
 
-    speed: function () { return CB.db.clock.speed; },
+    speed: function () { return CB.clock._ensureClock().speed; },
 
     /* Jump the world forward by n virtual milliseconds. */
     advance: function (ms) {
       CB.clock.commit();
-      CB.db.clock.t += ms;
+      var c = CB.clock._ensureClock();
+      var delta = Number(ms);
+      if (!isNaN(delta)) c.t += delta;
       CB.save();
-      CB.emit('clock:jump', ms);
+      CB.emit('clock:jump', delta);
     },
 
     hours: function (n) { return n * 3600000; },
@@ -456,7 +1023,7 @@
       users: [], shippers: [], transporters: [], trucks: [],
       loads: [], bids: [], threads: [], messages: [], trips: [],
       reviews: [], notifs: [], events: [], disputes: [],
-      seq: { load: 1040, bid: 8800, trip: 200, thread: 500, msg: 9000, review: 700, notif: 4000, truck: 300, dispute: 100 }
+      seq: Object.assign({}, CB.DEFAULT_SEQ)
     };
   };
 
@@ -467,45 +1034,10 @@
     if (!raw) return false;
     try {
       var parsed = JSON.parse(raw);
-      if (!parsed || parsed.v !== CB.VERSION) return false;
-      /* Patch in any keys that were added after this snapshot was saved
-         (e.g. disputes, seq.dispute) so downstream code never hits undefined. */
-      var defaults = CB.emptyDb();
-      Object.keys(defaults).forEach(function (k) {
-        if (parsed[k] === undefined) parsed[k] = defaults[k];
-      });
-      if (parsed.seq && defaults.seq) {
-        Object.keys(defaults.seq).forEach(function (k) {
-          if (parsed.seq[k] === undefined) parsed.seq[k] = defaults.seq[k];
-        });
-      }
-      /* Schema migration: patch demo transporter radii so Jaipur-based
-         carriers see all pan-India loads without needing "Show out-of-range".
-         Applied on every load so existing browser sessions benefit immediately. */
-      var WIDE_RADIUS = { 'U-T01': 400, 'U-T02': 400, 'U-T03': 400 };
-      if (parsed.transporters) {
-        parsed.transporters.forEach(function (t) {
-          if (WIDE_RADIUS[t.userId] && t.radiusKm < WIDE_RADIUS[t.userId]) {
-            t.radiusKm = WIDE_RADIUS[t.userId];
-          }
-        });
-      }
-      /* Schema migration: normalize truck records */
-      if (parsed.trucks) {
-        parsed.trucks.forEach(function (tk) {
-          if (!tk) return;
-          if (!tk.ownerId && tk.transporterId) tk.ownerId = tk.transporterId;
-          if (!tk.transporterId && tk.ownerId) tk.transporterId = tk.ownerId;
-          if (!tk.regNo && tk.vehicleNumber) tk.regNo = tk.vehicleNumber;
-          if (!tk.vehicleNumber && tk.regNo) tk.vehicleNumber = tk.regNo;
-          if (tk.capacityTons == null && tk.capacity != null) tk.capacityTons = Number(tk.capacity) || 9;
-          if (tk.capacity == null && tk.capacityTons != null) tk.capacity = tk.capacityTons;
-          if (!tk.type) tk.type = 'open';
-          if (!tk.status) tk.status = 'idle';
-          if (!tk.currentCity && tk.city) tk.currentCity = tk.city;
-        });
-      }
-      CB.db = parsed;
+      if (!parsed) return false;
+      var normalized = CB.normalizeState(parsed);
+      if (!normalized) return false;
+      CB.db = normalized;
       anchorReal = realNow();
       return true;
     } catch (e) {
@@ -514,14 +1046,17 @@
     }
   };
 
-
   var saveTimer = null;
   CB.save = function (opts) {
+    if (CB.normalizeState) {
+      CB.db = CB.normalizeState(CB.db) || CB.emptyDb();
+    }
     CB.clock.commit();
     var write = function () {
       saveTimer = null;
       try { store.set(CB.KEY, JSON.stringify(CB.db)); }
       catch (e) { console.warn('CargoBid: save failed', e); }
+      if (!opts || opts.remote !== false) CB.api.persist();
       if (!opts || !opts.silent) CB.bus.post({ type: 'db' });
     };
     if (opts && opts.now) { if (saveTimer) { clearTimeout(saveTimer); } write(); return; }
@@ -530,8 +1065,22 @@
   };
 
   CB.nextId = function (kind, prefix) {
-    CB.db.seq[kind] = (CB.db.seq[kind] || 0) + 1;
-    return prefix + '-' + CB.db.seq[kind];
+    if (!CB.db || typeof CB.db !== 'object') {
+      CB.db = CB.emptyDb();
+    }
+    if (!CB.db.seq || typeof CB.db.seq !== 'object' || Array.isArray(CB.db.seq)) {
+      CB.db.seq = CB.normalizeSeq({}, CB.db);
+    }
+    var current = Number(CB.db.seq[kind]);
+    if (isNaN(current) || current < 0) {
+      var defaultVal = (CB.DEFAULT_SEQ && CB.DEFAULT_SEQ[kind]) || 100;
+      var derived = (CB.deriveSafeCounters && CB.deriveSafeCounters(CB.db)[kind]) || defaultVal;
+      current = Math.max(defaultVal, derived);
+    }
+    var nextVal = Math.floor(current) + 1;
+    CB.db.seq[kind] = nextVal;
+    var pfx = prefix || (kind ? String(kind).toUpperCase() : 'ID');
+    return pfx + '-' + nextVal;
   };
 
   CB.reset = function (opts) {
@@ -544,7 +1093,10 @@
     CB.emit('change');
   };
 
-  /* Called once per page. Seeds on first ever visit. */
+  /* Called once per page. Seeds on first ever visit.
+     Returns CB.bootReady — a Promise that resolves once the /auth/me round-trip
+     (and the initial state sync) completes.  Pages that need auth can await it
+     before deciding whether the user is signed in. */
   CB.boot = function () {
     if (CB.booted) return CB.db;
     CB.booted = true;
@@ -557,6 +1109,54 @@
     CB.bus.init();
     CB.leader.init();
     if (CB.sim) CB.sim.init();
+    if (CB.api.enabled) {
+      /* Only pass ?as= for the dev shortcut on the first post-login navigation.
+         On all subsequent navigations rely solely on the JWT cookie so we never
+         accidentally re-issue the token for the wrong user. */
+      var asParam = CB.param && CB.param('as');
+      var mePath = asParam ? ('/auth/me?as=' + encodeURIComponent(asParam)) : '/auth/me';
+      CB.bootReady = CB.api.request(mePath).then(function (data) {
+        CB.api.authenticated = true;
+        /* Patch the local user record with fresh data from the server so the
+           shell never renders "undefined" even on a cold private-window start. */
+        if (data && data.user) {
+          var srv = data.user;
+          var existing = CB.q && CB.q.user && CB.q.user(srv.id);
+          var full = { id: srv.id, role: srv.role, name: srv.name,
+                       company: srv.company || srv.name, city: srv.city || '',
+                       location: srv.location || '', phone: srv.phone || '',
+                       email: srv.email || '', avatarSeed: srv.id };
+          if (!existing) {
+            CB.db.users.push(full);
+            /* Ensure the profile record exists too */
+            if (srv.role === 'shipper' && CB.db.shippers) {
+              var hasSp = CB.db.shippers.some(function(s){ return s.userId === srv.id; });
+              if (!hasSp) CB.db.shippers.push({ userId: srv.id, gstin: '', loadsPosted: 0, rating: null, sector: 'General freight', blurb: '', featured: false, memberSince: Date.now() });
+            } else if (srv.role === 'transporter' && CB.db.transporters && CB.blankCarrier) {
+              var hasTp = CB.db.transporters.some(function(t){ return t.userId === srv.id; });
+              if (!hasTp) CB.db.transporters.push(CB.blankCarrier(srv.id, srv.city || '', Date.now()));
+            }
+          } else if (!existing.name || existing.name === 'undefined') {
+            Object.assign(existing, full);
+          }
+          /* Make sure session points to this user */
+          if (CB.db.session.userId !== srv.id) {
+            CB.db.session.userId = srv.id;
+          }
+          CB.save({ now: true, silent: true });
+        }
+        return CB.api.sync();
+      }).catch(function (err) {
+        CB.api.authenticated = false;
+        if (err && err.status === 401) {
+          if (CB.db && CB.db.session) CB.db.session.userId = null;
+          CB.handoff.forget();
+          CB.save({ now: true, silent: true });
+        }
+      });
+    } else {
+      CB.bootReady = Promise.resolve();
+    }
     return CB.db;
   };
 
@@ -628,10 +1228,11 @@
       if (CB.leader.ready) return;
       CB.leader.ready = true;
       CB.leader.beat();
-      setInterval(CB.leader.beat, 1500);
-      window.addEventListener('beforeunload', function () {
-        if (CB.leader.is()) store.del(CB.LEADER_KEY);
-      });
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('beforeunload', function () {
+          if (CB.leader.is()) store.del(CB.LEADER_KEY);
+        });
+      }
     },
     beat: function () {
       var raw = store.get(CB.LEADER_KEY), cur = null;
@@ -660,7 +1261,10 @@
   var q = (CB.q = {});
 
   q.user = function (id) { return find('users', id); };
-  q.load = function (id) { return find('loads', id); };
+  q.load = function (id) {
+    var l = find('loads', id);
+    return l ? (CB.normalizeLoad ? CB.normalizeLoad(l) : l) : null;
+  };
   q.bid = function (id) { return find('bids', id); };
   q.trip = function (id) { return find('trips', id); };
   q.truck = function (id) { return find('trucks', id); };
@@ -733,13 +1337,20 @@
   };
 
   q.loadsOf = function (shipperId) {
-    return CB.db.loads.filter(function (l) { return l.shipperId === shipperId; })
-      .sort(util.by('createdAt', 'desc'));
+    return CB.db.loads.filter(function (l) {
+      return l && l.shipperId === shipperId &&
+        l.material && l.origin && l.destination;
+    }).sort(util.by('createdAt', 'desc'));
   };
 
   q.openLoads = function () {
-    return CB.db.loads.filter(function (l) { return l.status === 'open'; })
-      .sort(util.by('createdAt', 'desc'));
+    return CB.db.loads.filter(function (l) {
+      return l && l.status === 'open' &&
+        l.material && typeof l.material.name === 'string' &&
+        l.origin && typeof l.origin.city === 'string' &&
+        l.destination && typeof l.destination.city === 'string' &&
+        l.need && l.need.truckType;
+    }).sort(util.by('createdAt', 'desc'));
   };
 
   q.bidsFor = function (loadId) {
@@ -915,27 +1526,67 @@
       CB.db.session.userId = userId;
       CB.handoff.remember(userId);
       CB.save({ now: true });
+      /* The JWT cookie was already set by CB.api.login() / CB.api.register().
+         Do NOT call /auth/me?as= again here — that would overwrite the real
+         cookie with the dev-shortcut token and break production auth.
+         Instead mark ourselves authenticated so that api.sync() can proceed. */
+      CB.api.authenticated = true;
       CB.emit('auth', userId);
     },
     signOut: function () {
       CB.db.session.userId = null;
       CB.handoff.forget();
       CB.save({ now: true });
+      if (CB.api.enabled) CB.api.request('/auth/logout', { method: 'POST' }).catch(function () {});
       CB.emit('auth', null);
     },
-    /* Guard a page. Redirects to login if the wrong side is signed in. */
-    require: function (role) {
+    /* Guard a page. Redirects to login if the wrong side is signed in.
+       If the user record is not yet in the local store but a boot/auth request
+       is in flight, waits for it to complete before deciding (fixes the
+       post-load redirect that happened when navigating without ?as=). */
+    require: function (role, onReady) {
       var u = CB.auth.user();
-      if (!u || (role && u.role !== role)) {
-        var here = location.pathname.split('/').slice(-2).join('/');
-        /* If we believed we were signed in, the store lost the session. Say
-           so, rather than bouncing back looking like the button did nothing. */
-        var why = (!u && CB.handoff.pending()) ? '&why=session' : '';
-        location.replace(CB.rel('login.html') + '?need=' + encodeURIComponent(role || '') +
-          '&next=' + encodeURIComponent(here) + why);
+      if (u) {
+        if (!role || u.role === role) {
+          if (onReady) onReady(u);
+          return u;
+        }
+        location.replace(CB.rel(CB.auth.home(u.role)));
         return null;
       }
-      return u;
+      /* If boot / auth request is in flight or api enabled, wait for it before deciding */
+      var bootP = CB.bootReady;
+      if (bootP && typeof bootP.then === 'function') {
+        bootP.then(function () {
+          var u2 = CB.auth.user();
+          if (u2) {
+            if (!role || u2.role === role) {
+              if (onReady) onReady(u2);
+              return;
+            }
+            location.replace(CB.rel(CB.auth.home(u2.role)));
+            return;
+          }
+          CB.auth._redirect(role);
+        }).catch(function () {
+          CB.auth._redirect(role);
+        });
+        /* Return a sentinel so shell.mount knows to wait */
+        return 'pending';
+      }
+      CB.auth._redirect(role);
+      return null;
+    },
+    _redirect: function (role) {
+      var p = location.pathname.replace(/\\/g, '/');
+      var parts = p.split('/').filter(Boolean);
+      var here = parts.slice(-2).join('/');
+      if (!here) here = parts.slice(-1).join('/') || 'index.html';
+      var search = location.search || '';
+      var next = here + search;
+      var why = CB.handoff.pending() ? '&why=session' : '';
+      location.replace(CB.rel('login.html') + '?need=' + encodeURIComponent(role || '') +
+        '&next=' + encodeURIComponent(next) + why);
     },
     home: function (role) {
       return role === 'transporter' ? 'transporter/dashboard.html' : 'shipper/dashboard.html';
@@ -1010,7 +1661,18 @@
       var want = CB.param('as') || ssGet(SS_USER) || null;
       if (!want) return;
       if (!q.user(want)) CB.handoff.rehydrate(want);
-      if (!q.user(want)) return;          // unknown id - leave the session alone
+      if (!q.user(want) && CB.seed && CB.seed.accounts) {
+        var allSeed = (CB.seed.accounts('shipper') || []).concat(CB.seed.accounts('transporter') || []);
+        for (var a = 0; a < allSeed.length; a++) {
+          if (allSeed[a].id === want) {
+            CB.db.users.push({
+              id: want, role: allSeed[a].role || (want.startsWith('U-S') ? 'shipper' : 'transporter'),
+              name: allSeed[a].name, company: allSeed[a].company, city: allSeed[a].city, avatarSeed: want
+            });
+            break;
+          }
+        }
+      }
       ssSet(SS_USER, want);
       if (CB.db.session.userId === want) return;
       CB.db.session.userId = want;
@@ -1040,7 +1702,7 @@
      prefix that works from both. */
   CB.depth = function () {
     var p = location.pathname.replace(/\\/g, '/');
-    return /\/(shipper|transporter)\//.test(p) ? 1 : 0;
+    return /\/(shipper|transporter|admin)(?:\/|$)/.test(p) ? 1 : 0;
   };
 
   CB.rel = function (path) {
@@ -1089,50 +1751,12 @@
 
   act.postLoad = function (input) {
     var now = CB.clock.now();
-    var o = CB.city(input.origin.city), d = CB.city(input.destination.city);
-    var load = {
-      id: CB.nextId('load', 'LD'),
-      shipperId: input.shipperId,
-      title: input.title,
-      origin: {
-        city: input.origin.city, state: o ? o.state : '',
-        pincode: input.origin.pincode || '', address: input.origin.address || '',
-        lat: o ? o.lat : 0, lng: o ? o.lng : 0
-      },
-      destination: {
-        city: input.destination.city, state: d ? d.state : '',
-        pincode: input.destination.pincode || '', address: input.destination.address || '',
-        lat: d ? d.lat : 0, lng: d ? d.lng : 0
-      },
-      distanceKm: CB.match ? CB.match.roadKm(input.origin.city, input.destination.city) : 0,
-      material: {
-        name: input.material.name,
-        category: input.material.category || 'General',
-        weightTons: Number(input.material.weightTons) || 1,
-        dims: input.material.dims || '',
-        flags: input.material.flags || {}
-      },
-      need: {
-        truckType: input.need.truckType,
-        minCapacityTons: Number(input.need.minCapacityTons) || Number(input.material.weightTons) || 1,
-        bodyFt: Number(input.need.bodyFt) || null,
-        count: Number(input.need.count) || 1
-      },
-      pickup: {
-        from: input.pickup.from, to: input.pickup.to,
-        flexible: !!input.pickup.flexible, flexDays: Number(input.pickup.flexDays) || 0
-      },
-      deliverBy: input.deliverBy || null,
-      mode: input.mode === 'blind' ? 'blind' : 'open',
-      targetPrice: input.targetPrice ? Number(input.targetPrice) : null,
-      ceiling: input.ceiling ? Number(input.ceiling) : null,
-      bidCloseAt: now + CB.clock.hours(Number(input.bidWindowHrs) || 6),
-      status: 'open',
-      awardedBidId: null,
-      notified: [],
-      views: 0,
-      createdAt: now
-    };
+    var raw = Object.assign({}, input, {
+      id: input.id || CB.nextId('load', 'LD'),
+      createdAt: input.createdAt || now,
+      status: 'open'
+    });
+    var load = CB.normalizeLoad ? CB.normalizeLoad(raw) : raw;
 
     if (CB.match) {
       var matches = CB.match.notifyList(load);
@@ -1843,10 +2467,13 @@
   };
 
   CB.ui.route = function (load, compact) {
+    if (!load) return '<span class="route">Unknown</span>';
+    var oCity = (load.origin && load.origin.city) || (load.route && load.route.from) || load.from || 'Unknown';
+    var dCity = (load.destination && load.destination.city) || (load.route && load.route.to) || load.to || 'Unknown';
     return '<span class="route' + (compact ? ' route-compact' : '') + '">' +
-      '<span class="route-city">' + util.esc(load.origin.city) + '</span>' +
+      '<span class="route-city">' + util.esc(oCity) + '</span>' +
       '<span class="route-line" aria-hidden="true"><i class="ri-arrow-right-line"></i></span>' +
-      '<span class="route-city">' + util.esc(load.destination.city) + '</span>' +
+      '<span class="route-city">' + util.esc(dCity) + '</span>' +
       '</span>';
   };
 

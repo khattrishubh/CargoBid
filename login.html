@@ -22,7 +22,23 @@
     .form-error { color: var(--stop); font: 500 0.8125rem/1.4 var(--font-sans); margin: 0.5rem 0 0; min-height: 1.1rem; }
     .form-hint  { color: var(--ink-3); font: 400 0.8125rem/1.5 var(--font-sans); margin-top: 0.35rem; }
 
-    .creds { margin-top: 1.75rem; border-top: 1px solid var(--line); padding-top: 1.25rem; }
+    .cred-role-badge { font-size: 0.625rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; display:inline-flex; align-items:center; gap:0.25rem; }
+    .creds-group:first-child .cred-role-badge { color: var(--accent-deep); }
+    .creds-group:last-child  .cred-role-badge { color: var(--ok); }
+
+    /* Role description cards in signup */
+    .role-desc { display:none; margin:0.5rem 0 0.75rem; padding:0.625rem 0.75rem; border-radius:12px; font:400 0.8125rem/1.5 var(--font-sans); color:var(--ink-2); background:var(--surface-sunk,rgba(20,22,28,0.03)); border:1px solid var(--line); }
+    .role-desc.is-visible { display:block; }
+    .role-desc strong { color:var(--ink-1); }
+
+    /* Location detect button */
+    .location-row { display:flex; gap:0.5rem; align-items:flex-start; }
+    .location-row .input { flex:1; min-width:0; }
+    .btn-detect { flex:0 0 auto; white-space:nowrap; }
+
+    /* Enhanced tab appearance: add role icons */
+    [data-value="signin"]  .ri-login-box-line { color:var(--accent-deep); }
+    [data-value="signup"] .ri-user-add-line { color:var(--ok); }
     .creds-head { display:flex; align-items:baseline; justify-content:space-between; gap:0.75rem; flex-wrap:wrap; }
     .creds-head h3 { font-size: 0.9375rem; margin: 0; }
     .creds-pass { font: 500 0.8125rem/1 'Geist Mono', ui-monospace, monospace; color: var(--ink-2); }
@@ -65,7 +81,7 @@
         </div>
       </div>
 
-      <p class="t-small" style="color:rgba(255,255,255,.55)">A self-contained demo. All data lives in your browser.</p>
+      <p class="t-small" style="color:rgba(255,255,255,.55)">Sign in to access your CargoBid workspace.</p>
       <img class="auth-art" src="assets/img/truck-container.svg" alt="" aria-hidden="true">
     </aside>
 
@@ -75,7 +91,7 @@
 
         <p class="t-eyebrow">Welcome to CargoBid</p>
         <h2 class="t-h2" id="auth-title">Sign in to your account</h2>
-        <p class="t-body" style="margin-top:.5rem" id="auth-sub">Use any demo account below. The password for every one of them is <b>cargobid</b>.</p>
+        <p class="t-body" style="margin-top:.5rem" id="auth-sub">Use a demo account or sign in with your registered account.</p>
 
         <div class="segment auth-tabs" id="auth-tabs" aria-label="Sign in or create an account">
           <button type="button" data-value="signin" aria-selected="true"><i class="ri-login-box-line"></i>&nbsp;Sign in</button>
@@ -105,6 +121,12 @@
               <button type="button" data-value="shipper" aria-selected="true"><i class="ri-inbox-archive-line"></i>&nbsp;Ship freight</button>
               <button type="button" data-value="transporter" aria-selected="false"><i class="ri-truck-line"></i>&nbsp;Move freight</button>
             </div>
+            <div class="role-desc" id="su-role-desc-shipper">
+              <strong>Shipper</strong> — post lorry-loads, receive bids from verified transporters, award on price or trust, and track every trip to delivery.
+            </div>
+            <div class="role-desc" id="su-role-desc-transporter">
+              <strong>Transporter</strong> — discover loads matched to your fleet and location, place competitive bids, manage your fleet, and track earnings.
+            </div>
           </div>
           <div class="field">
             <label for="su-name">Full name</label>
@@ -115,14 +137,25 @@
             <input id="su-company" class="input" type="text" placeholder="e.g. Verma Freight Co.">
           </div>
           <div class="field">
-            <label for="su-city">City <span class="t-small" style="color:var(--ink-3)">· optional</span></label>
-            <input id="su-city" class="input" type="text" placeholder="e.g. Jaipur">
+            <label for="su-city">City</label>
+            <div class="location-row">
+              <input id="su-city" class="input" type="text" placeholder="e.g. Jaipur" autocomplete="address-level2">
+              <button type="button" class="btn btn-outline btn-detect" id="su-detect-btn" title="Detect my location">
+                <i class="ri-map-pin-line"></i>&nbsp;Detect
+              </button>
+            </div>
+            <p class="form-hint" id="su-location-hint"></p>
           </div>
           <div class="field">
-            <label for="su-pass">Password <span class="t-small" style="color:var(--ink-3)">· optional for the demo</span></label>
-            <input id="su-pass" class="input" type="password" placeholder="Pick anything — it isn't checked in the demo">
+            <label for="su-username">Username</label>
+            <input id="su-username" class="input" type="text" minlength="3" maxlength="40" placeholder="e.g. anita.verma" autocapitalize="none" required>
+            <p class="form-hint">3–40 chars, letters/numbers/dots/hyphens.</p>
           </div>
-          <p class="form-hint">This spins up a fresh, empty account so you can see the onboarding view. Your seeded demo world stays untouched.</p>
+          <div class="field">
+            <label for="su-pass">Password</label>
+            <input id="su-pass" class="input" type="password" minlength="10" maxlength="128" placeholder="At least 10 characters" required>
+          </div>
+          <p class="form-hint">This creates a fresh account to explore the onboarding view. The seeded demo world stays untouched.</p>
           <p class="form-error" id="su-error" role="alert"></p>
           <button type="submit" class="btn btn-block" id="su-submit"><i class="ri-user-add-line"></i>&nbsp;Create account &amp; continue</button>
         </form>
@@ -242,37 +275,111 @@
       formSignin.hidden = signup;
       titleEl.textContent = signup ? 'Create a demo account' : 'Sign in to your account';
       subEl.innerHTML = signup
-        ? 'Spin up a fresh shipper or transporter to explore the empty-state onboarding.'
-        : 'Use any demo account below. The password for every one of them is <b>cargobid</b>.';
+        ? 'Create a secure account to explore the empty-state onboarding.'
+        : 'Use a demo account below or your registered username and password.';
     }
     ui.segment(tabs, showTab);
     ui.segmentSelect(tabs, CB.param('mode') === 'signup' ? 'signup' : 'signin');
 
     /* role picker inside the signup form */
     var roleSeg = document.getElementById('su-role');
-    ui.segment(roleSeg, function () {});
+    function updateRoleDesc(role) {
+      document.getElementById('su-role-desc-shipper').classList.toggle('is-visible', role === 'shipper');
+      document.getElementById('su-role-desc-transporter').classList.toggle('is-visible', role === 'transporter');
+    }
+    ui.segment(roleSeg, function (role) { updateRoleDesc(role); });
     ui.segmentSelect(roleSeg, presetRole || 'shipper');
+    updateRoleDesc(presetRole || 'shipper');
+
+    /* ---- Geolocation (only fires on explicit button click) -------------- */
+    var detectedLocation = '';
+    var detectBtn = document.getElementById('su-detect-btn');
+    var locationHint = document.getElementById('su-location-hint');
+
+    if (detectBtn) {
+      detectBtn.addEventListener('click', function () {
+        if (!navigator.geolocation) {
+          locationHint.textContent = 'Your browser does not support location detection. Enter your city manually.';
+          return;
+        }
+        detectBtn.disabled = true;
+        detectBtn.innerHTML = '<i class="ri-loader-4-line"></i>&nbsp;Detecting…';
+        locationHint.textContent = '';
+
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            var lat = pos.coords.latitude.toFixed(6);
+            var lon = pos.coords.longitude.toFixed(6);
+            /* Reverse geocode through our server proxy (no key in frontend) */
+            fetch('/api/auth/geocode?lat=' + lat + '&lon=' + lon, { credentials: 'same-origin' })
+              .then(function (r) { return r.json(); })
+              .then(function (data) {
+                if (data && data.city) {
+                  document.getElementById('su-city').value = data.city;
+                  detectedLocation = data.location || data.city;
+                  locationHint.style.color = 'var(--ok)';
+                  locationHint.textContent = 'Detected: ' + (data.location || data.city);
+                } else if (data && data.error) {
+                  locationHint.style.color = '';
+                  locationHint.textContent = data.error;
+                }
+              })
+              .catch(function () {
+                locationHint.style.color = '';
+                locationHint.textContent = 'Location lookup failed. Enter your city manually.';
+              })
+              .finally(function () {
+                detectBtn.disabled = false;
+                detectBtn.innerHTML = '<i class="ri-map-pin-line"></i>&nbsp;Detect';
+              });
+          },
+          function (err) {
+            detectBtn.disabled = false;
+            detectBtn.innerHTML = '<i class="ri-map-pin-line"></i>&nbsp;Detect';
+            locationHint.style.color = '';
+            if (err.code === 1) {
+              locationHint.textContent = 'Location permission denied. Enter your city manually.';
+            } else if (err.code === 2) {
+              locationHint.textContent = 'Location unavailable on this device. Enter your city manually.';
+            } else {
+              locationHint.textContent = 'Location detection timed out. Enter your city manually.';
+            }
+          },
+          { timeout: 10000, maximumAge: 300000 }
+        );
+      });
+    }
 
     /* ---- SIGN IN ---------------------------------------------------------- */
     formSignin.addEventListener('submit', function (e) {
       e.preventDefault();
       var err = document.getElementById('li-error');
       var acc = findAccount(val('li-user'));
-      if (!acc) {
-        showError(err, 'We don’t recognise that username. Pick one from the list below.');
-        return;
-      }
       var pass = document.getElementById('li-pass').value;
-      if (String(pass).trim().toLowerCase() !== DEMO_PASSWORD) {
-        showError(err, 'Wrong password. For every demo account it’s “' + DEMO_PASSWORD + '”.');
-        return;
-      }
-      showError(err, '');
-      CB.auth.signIn(acc.id);
-      /* Return to the bounced-from page only if the role lines up. */
-      var dest = (next && (!need || need === acc.role)) ? next : CB.auth.home(acc.role);
-      /* ?as= carries the session even if this browser won't persist it. */
-      window.location.href = CB.handoff.tag(dest, acc.id);
+      var btn = document.getElementById('li-submit'); btn.disabled = true;
+      CB.api.login(val('li-user'), pass).then(function (result) {
+        var user = result.user;
+        var role = user.role || (acc && acc.role);
+        if (!role || (need && role !== need)) throw new Error('This account does not have access to the requested workspace.');
+        return CB.api.sync().then(function () { return { user:user, role:role }; });
+      }).then(function (auth) {
+        var user = auth.user, role = auth.role;
+        if (!CB.q.user(user.id) && acc) user.id = acc.id;
+        /* Always upsert the full profile returned by the API.  A previous sync
+           may have left only a sparse stub {id, role} with no name/company/city,
+           which causes the shell to render "undefined".  Overwrite it now. */
+        var existing = CB.q.user(user.id);
+        var fullProfile = { id:user.id, role:role, name:user.name, company:user.company || user.name, city:user.city || '', avatarSeed:user.id };
+        if (!existing) {
+          CB.db.users.push(fullProfile);
+        } else if (!existing.name || existing.name === 'undefined') {
+          Object.assign(existing, fullProfile);
+        }
+        CB.auth.signIn(user.id);
+        var dest = (next && (!need || need === role)) ? next : CB.auth.home(role);
+        window.location.href = CB.handoff.tag(dest, user.id);
+      }).catch(function (error) { showError(err, error.message || 'Sign in failed.'); })
+        .finally(function () { btn.disabled = false; });
     });
 
     /* ---- CREATE ACCOUNT --------------------------------------------------- */
@@ -286,42 +393,56 @@
       var role = ui.segmentValue(roleSeg) || 'shipper';
       var company = val('su-company') || name;
       var city = val('su-city') || '—';
+      var location = detectedLocation || city;
       var now = (CB.clock && typeof CB.clock.now === 'function') ? CB.clock.now() : Date.now();
       var id = CB.nextId('user', 'U-N');
+      var password = document.getElementById('su-pass').value;
+      if (password.length < 10) { showError(err, 'Choose a password with at least 10 characters.'); return; }
+      var username = val('su-username').toLowerCase();
+      if (username.length < 3) { showError(err, 'Choose a username with at least 3 characters.'); return; }
+      document.getElementById('su-submit').disabled = true;
+      CB.api.register({ username: username, name: name, company: company, city: city, location: location, role: role, password: password }).then(function (result) {
+        id = result.user.id;
 
-      CB.db.users.push({
-        id: id, role: role, name: name, company: company,
-        phone: '', email: null, city: city, avatarSeed: id
-      });
-
-      if (role === 'shipper') {
-        CB.db.shippers.push({
-          userId: id, gstin: '', loadsPosted: 0, rating: null,
-          sector: 'General freight', blurb: '', featured: false, memberSince: now
+        CB.db.users.push({
+          id: id, role: role, name: name, company: company,
+          phone: '', email: null, city: city, location: location, avatarSeed: id
         });
-      } else {
-        CB.db.transporters.push(CB.blankCarrier(id, city, now));
-      }
 
-      CB.save({ now: true });
-      CB.auth.signIn(id);
-      /* Carry the whole account on the URL, so the dashboard can rebuild it
-         if this browser refused to persist what we just saved. */
-      window.location.href = CB.handoff.tag(CB.auth.home(role), id) +
-        '&nurole=' + encodeURIComponent(role) +
-        '&nuname=' + encodeURIComponent(name) +
-        '&nucompany=' + encodeURIComponent(company) +
-        '&nucity=' + encodeURIComponent(city);
+        if (role === 'shipper') {
+          CB.db.shippers.push({
+            userId: id, gstin: '', loadsPosted: 0, rating: null,
+            sector: 'General freight', blurb: '', featured: false, memberSince: now
+          });
+        } else {
+          CB.db.transporters.push(CB.blankCarrier(id, city, now));
+        }
+
+        CB.save({ now: true });
+        CB.auth.signIn(id);
+        /* Carry the whole account on the URL, so the dashboard can rebuild it
+           if this browser refused to persist what we just saved. */
+        window.location.href = CB.handoff.tag(CB.auth.home(role), id) +
+          '&nurole=' + encodeURIComponent(role) +
+          '&nuname=' + encodeURIComponent(name) +
+          '&nucompany=' + encodeURIComponent(company) +
+          '&nucity=' + encodeURIComponent(city);
+      }).catch(function (error) { showError(err, error.message || 'Could not create account.'); })
+        .finally(function () { document.getElementById('su-submit').disabled = false; });
     });
 
     /* ---- gray demo-credential helper -------------------------------------- */
     function credRow(d) {
       var tag = d.featured ? '<span class="cred-tag">Start here</span>'
         : (d.stranded ? '<span class="cred-tag" style="color:var(--warn)">Backhaul</span>' : '');
+      /* Add a distinct role badge so users see Shipper vs Transporter clearly */
+      var roleBadge = '<span class="cred-role-badge">' +
+        (d.role === 'shipper' ? '<i class="ri-inbox-archive-line"></i>Shipper' :
+         '<i class="ri-truck-line"></i>Transporter') + '</span>';
       return '<button type="button" class="cred-row" data-user="' + esc(d.handle) + '">' +
         '<span class="cred-user">' + esc(d.handle) + '</span>' +
         '<span class="cred-name">' + esc(d.name) + ' · ' + esc(d.company) + '</span>' +
-        '<span class="cred-meta">' + (tag || esc(d.city)) + '</span>' +
+        '<span class="cred-meta">' + (tag || roleBadge) + '</span>' +
         '</button>';
     }
     function credGroup(title, role) {

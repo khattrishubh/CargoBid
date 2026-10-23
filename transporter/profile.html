@@ -113,10 +113,41 @@
         /* ---- header ---- */
         '<div class="page-head"><div class="page-head-text">' +
           '<h2>My profile</h2>' +
-          '<p class="t-lead">How CargoBid and shippers see Singh Roadways on the marketplace.</p>' +
+          '<p class="t-lead">How CargoBid and shippers see ' + esc(me.company || me.name) + ' on the marketplace.</p>' +
         '</div><div class="page-actions">' +
+          '<button class="btn btn-outline" id="edit-profile-btn"><i class="ri-edit-line"></i>Edit profile</button>' +
           '<a class="btn btn-outline" href="fleet.html"><i class="ri-caravan-line"></i>Manage fleet</a>' +
         '</div></div>' +
+
+        /* ---- edit profile form (hidden by default) ---- */
+        '<div id="edit-profile-panel" style="display:none">' +
+          '<div class="card" style="margin-bottom:var(--s-3)">' +
+            '<div class="block-head"><h3>Edit profile</h3>' +
+              '<button class="btn-quiet btn-sm" id="cancel-profile-btn"><i class="ri-close-line"></i>Cancel</button>' +
+            '</div>' +
+            '<div style="display:grid;gap:.85rem">' +
+              '<div class="field"><label for="ep-name">Full name</label>' +
+                '<input id="ep-name" class="input" type="text" value="' + esc(me.name || '') + '"></div>' +
+              '<div class="field"><label for="ep-company">Company</label>' +
+                '<input id="ep-company" class="input" type="text" value="' + esc(me.company || '') + '"></div>' +
+              '<div class="field"><label for="ep-city">City</label>' +
+                '<div style="display:flex;gap:.5rem;align-items:flex-start">' +
+                  '<input id="ep-city" class="input" type="text" value="' + esc(me.city || '') + '" style="flex:1;min-width:0" autocomplete="address-level2">' +
+                  '<button type="button" class="btn btn-outline" id="ep-detect-btn" title="Detect my location"><i class="ri-map-pin-line"></i>&nbsp;Detect</button>' +
+                '</div>' +
+                '<p class="form-hint" id="ep-location-hint" style="min-height:1.2rem"></p></div>' +
+              '<div class="field"><label for="ep-phone">Phone <span class="t-small" style="color:var(--ink-3)">· optional</span></label>' +
+                '<input id="ep-phone" class="input" type="tel" value="' + esc(me.phone || '') + '" placeholder="+91 98765 43210"></div>' +
+              '<div class="field"><label for="ep-email">Email <span class="t-small" style="color:var(--ink-3)">· optional</span></label>' +
+                '<input id="ep-email" class="input" type="email" value="' + esc(me.email || '') + '" placeholder="you@example.com"></div>' +
+            '</div>' +
+            '<p class="form-error" id="ep-error" role="alert" style="min-height:1rem;margin-top:.5rem"></p>' +
+            '<div style="display:flex;gap:.5rem;margin-top:1rem">' +
+              '<button type="button" class="btn" id="save-profile-btn"><i class="ri-save-line"></i>&nbsp;Save changes</button>' +
+              '<button type="button" class="btn btn-outline" id="cancel-profile-btn2"><i class="ri-close-line"></i>Cancel</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
 
         '<div class="split"><div class="section-block">' +
 
@@ -132,6 +163,8 @@
               '<p class="t-small" style="margin:.25rem 0 0">' + esc(me.name) +
                 (me.city ? ' · ' + esc(me.city) : '') +
                 (tp.memberSince ? ' · Member since ' + f.date(tp.memberSince) : '') + '</p>' +
+              (me.email ? '<p class="t-small" style="margin:.15rem 0 0;color:var(--ink-3)"><i class="ri-mail-line"></i> ' + esc(me.email) + '</p>' : '') +
+              (me.phone ? '<p class="t-small" style="margin:.15rem 0 0;color:var(--ink-3)"><i class="ri-phone-line"></i> ' + esc(me.phone) + '</p>' : '') +
               (tp.blurb ? '<p class="t-small" style="margin:.5rem 0 0;color:var(--ink-2)">' + esc(tp.blurb) + '</p>' : '') +
             '</div>' +
           '</div>' +
@@ -278,6 +311,88 @@
           : '') +
 
         '</div></div>'; /* end split */
+
+      /* ---- wire up edit profile panel ---- */
+      var editPanel = document.getElementById('edit-profile-panel');
+
+      function showEditPanel(show) {
+        editPanel.style.display = show ? '' : 'none';
+        /* scroll into view when opening */
+        if (show) editPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+
+      dom.on(ctx.main, 'click', '#edit-profile-btn', function () { showEditPanel(true); });
+      dom.on(ctx.main, 'click', '#cancel-profile-btn', function () { showEditPanel(false); });
+      dom.on(ctx.main, 'click', '#cancel-profile-btn2', function () { showEditPanel(false); });
+
+      /* geolocation on profile edit */
+      dom.on(ctx.main, 'click', '#ep-detect-btn', function () {
+        var btn = document.getElementById('ep-detect-btn');
+        var hint = document.getElementById('ep-location-hint');
+        if (!navigator.geolocation) {
+          hint.textContent = 'Location detection not supported. Enter city manually.';
+          return;
+        }
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ri-loader-4-line"></i>&nbsp;Detecting…';
+        hint.textContent = '';
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {
+            fetch('/api/auth/geocode?lat=' + pos.coords.latitude.toFixed(6) + '&lon=' + pos.coords.longitude.toFixed(6), { credentials: 'same-origin' })
+              .then(function (r) { return r.json(); })
+              .then(function (data) {
+                if (data && data.city) {
+                  document.getElementById('ep-city').value = data.city;
+                  hint.style.color = 'var(--ok)';
+                  hint.textContent = 'Detected: ' + (data.location || data.city);
+                } else {
+                  hint.style.color = '';
+                  hint.textContent = (data && data.error) || 'Location lookup failed. Enter city manually.';
+                }
+              })
+              .catch(function () { hint.style.color = ''; hint.textContent = 'Location lookup failed. Enter city manually.'; })
+              .finally(function () { btn.disabled = false; btn.innerHTML = '<i class="ri-map-pin-line"></i>&nbsp;Detect'; });
+          },
+          function (err) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ri-map-pin-line"></i>&nbsp;Detect';
+            hint.style.color = '';
+            hint.textContent = err.code === 1 ? 'Location permission denied.' :
+              err.code === 2 ? 'Location unavailable on this device.' : 'Location detection timed out.';
+          },
+          { timeout: 10000, maximumAge: 300000 }
+        );
+      });
+
+      /* save profile */
+      dom.on(ctx.main, 'click', '#save-profile-btn', function () {
+        var errEl = document.getElementById('ep-error');
+        errEl.textContent = '';
+        var name = (document.getElementById('ep-name') || {}).value || '';
+        if (name.trim().length < 2) { errEl.textContent = 'Name must be at least 2 characters.'; return; }
+        var fields = {
+          name: name.trim(),
+          company: ((document.getElementById('ep-company') || {}).value || '').trim(),
+          city: ((document.getElementById('ep-city') || {}).value || '').trim(),
+          phone: ((document.getElementById('ep-phone') || {}).value || '').trim(),
+          email: ((document.getElementById('ep-email') || {}).value || '').trim()
+        };
+        var btn = document.getElementById('save-profile-btn');
+        btn.disabled = true;
+        CB.api.updateProfile(fields).then(function (data) {
+          if (data && data.offline) {
+            CB.toast('Profile saved locally. Connect to MongoDB to persist permanently.', 'info');
+          } else {
+            CB.toast('Profile updated successfully.', 'ok');
+          }
+          showEditPanel(false);
+          ctx.refresh();
+        }).catch(function (err) {
+          errEl.textContent = err.message || 'Failed to save profile.';
+        }).finally(function () {
+          btn.disabled = false;
+        });
+      });
     }
   }());
   </script>
