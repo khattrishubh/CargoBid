@@ -44,8 +44,14 @@
     .creds-pass { font: 500 0.8125rem/1 'Geist Mono', ui-monospace, monospace; color: var(--ink-2); }
     .creds-pass b { color: var(--accent-deep); }
     .creds-note { color: var(--ink-3); font: 400 0.8125rem/1.5 var(--font-sans); margin: 0.35rem 0 0.9rem; }
-    .creds-group { margin-top: 0.9rem; }
-    .creds-group > p { font: 600 0.6875rem/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); margin: 0 0 0.5rem; }
+    .creds-group { margin-top: 0.65rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+    .creds-group > summary { display:flex; align-items:center; gap:0.5rem; padding:0.8rem 0.9rem; cursor:pointer; font: 600 0.8125rem/1.4 var(--font-sans); color:var(--ink-2); list-style:none; }
+    .creds-group > summary::-webkit-details-marker { display:none; }
+    .creds-group > summary::after { content:'▾'; margin-left:auto; font-size:1rem; transition:transform .15s ease; }
+    .creds-group[open] > summary::after { transform:rotate(180deg); }
+    .creds-group > summary:hover { background:var(--surface-sunk, rgba(20,22,28,0.02)); }
+    .creds-group > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+    .creds-group .cred-list { padding:0 0.65rem 0.65rem; }
     .cred-list { display: grid; gap: 0.4rem; }
     .cred-row {
       display: flex; align-items: center; gap: 0.65rem; width: 100%; text-align: left;
@@ -166,7 +172,7 @@
             <h3>Demo accounts</h3>
             <span class="creds-pass">password: <b>cargobid</b></span>
           </div>
-          <p class="creds-note">Click any row to fill the form, then press <b>Sign in</b>. A shipper lands on the shipper dashboard; a transporter on the transporter dashboard. The full list is also in <b>DEMO_LOGINS.txt</b>.</p>
+          <p class="creds-note">Open a role below, choose an account, then press <b>Sign in</b>.</p>
           <div id="creds-body"></div>
         </div>
 
@@ -447,7 +453,7 @@
     }
     function credGroup(title, role) {
       var rows = DIR.filter(function (d) { return d.role === role; }).map(credRow).join('');
-      return '<div class="creds-group"><p>' + esc(title) + '</p><div class="cred-list">' + rows + '</div></div>';
+      return '<details class="creds-group"><summary>' + esc(title) + '</summary><div class="cred-list">' + rows + '</div></details>';
     }
     document.getElementById('creds-body').innerHTML =
       credGroup('Shippers → shipper dashboard', 'shipper') +

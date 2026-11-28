@@ -107,9 +107,7 @@
   };
 
   match.availableTrucks = function (transporterId, load) {
-    return match.eligibleTrucks(transporterId, load).filter(function (tk) {
-      return tk.status === 'idle';
-    });
+    return match.eligibleTrucks(transporterId, load).filter(CB.q.isTruckIdle);
   };
 
   /* ------------------------------------------------------------------------
@@ -217,7 +215,7 @@
 
     var reach = match.reach(t, load);
     var eligible = match.eligibleTrucks(transporterId, load);
-    var idle = eligible.filter(function (tk) { return tk.status === 'idle'; });
+    var idle = eligible.filter(CB.q.isTruckIdle);
     var bh = match.backhaul(t, load);
     var runs = match.laneRuns(transporterId, load);
 
@@ -243,7 +241,10 @@
       });
     } else if (eligible.length) {
       score += 12;
-      reasons.push({ icon: 'ri-time-line', text: 'You own a matching truck, but all are on trip' });
+      var unavailableReason = eligible.every(function (tk) { return CB.q.truckStatus(tk) === 'maintenance'; })
+        ? 'Your matching truck is marked off duty'
+        : 'You own a matching truck, but none is currently available';
+      reasons.push({ icon: 'ri-time-line', text: unavailableReason });
     } else {
       reasons.push({ icon: 'ri-close-circle-line', text: 'No truck in your fleet matches ' + CB.truckType(load.need.truckType).label });
     }

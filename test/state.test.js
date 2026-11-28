@@ -118,7 +118,7 @@ test('state API persists and loads application data across sessions', async (t) 
   }
   if (!dbConnected()) {
     try { await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 3000 }); }
-    catch { t.skip('MongoDB unreachable; skipping DB integration test'); return; }
+    catch { mongoose.connection.readyState = 0; t.skip('MongoDB unreachable; skipping DB integration test'); return; }
   }
   if (!dbConnected()) { t.skip('MongoDB not connected'); return; }
 
@@ -155,7 +155,7 @@ test('state API persists and loads application data across sessions', async (t) 
 });
 
 test.after(async () => {
-  if (mongoose.connection.readyState !== 0) {
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
     await mongoose.disconnect();
   }
 });

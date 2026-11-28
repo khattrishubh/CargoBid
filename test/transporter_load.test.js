@@ -83,7 +83,7 @@ async function ensureMongoose(t) {
   if (dbConnected()) return true;
   if (!process.env.MONGODB_URI) { t.skip('MONGODB_URI not set; skipping DB test'); return false; }
   try { await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 3000 }); }
-  catch { t.skip('MongoDB unreachable; skipping DB test'); return false; }
+  catch { mongoose.connection.readyState = 0; t.skip('MongoDB unreachable; skipping DB test'); return false; }
   return dbConnected();
 }
 
@@ -451,7 +451,7 @@ test('9. E2E: Shipper posts load, transporter retrieves canonical structure via 
 });
 
 test.after(async () => {
-  if (mongoose.connection.readyState !== 0) {
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
     await mongoose.disconnect();
   }
 });

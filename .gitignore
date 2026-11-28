@@ -3,3 +3,8 @@ node_modules/
 .env.*
 !.env.example
 npm-debug.log*
+
+target/
+.codex-build/
+.codex-output/
+.DS_Store

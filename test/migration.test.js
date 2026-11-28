@@ -171,8 +171,8 @@ test('3. malformed or string-based seq: rebuilds seq and derives safe counters f
 // 4. corrupted state received from MongoDB
 test('4. corrupted state received from MongoDB: repairs safely on GET /api/state', async (t) => {
   if (!dbConnected()) {
-    try { await mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/cargobid'); }
-    catch { t.skip('MongoDB not connected'); return; }
+    try { await mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/cargobid', { serverSelectionTimeoutMS: 3000 }); }
+    catch { mongoose.connection.readyState = 0; t.skip('MongoDB not connected'); return; }
   }
 
   const AppState = require('../src/models/AppState');
@@ -301,8 +301,8 @@ test('6. simulator startup after state repair: runs clock.commit and nextId with
 // 7. saving a repaired state back to MongoDB
 test('7. saving a repaired state back to MongoDB: rejects malformed and persists repaired', async (t) => {
   if (!dbConnected()) {
-    try { await mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/cargobid'); }
-    catch { t.skip('MongoDB not connected'); return; }
+    try { await mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/cargobid', { serverSelectionTimeoutMS: 3000 }); }
+    catch { mongoose.connection.readyState = 0; t.skip('MongoDB not connected'); return; }
   }
 
   const authRes = await makeRequest('GET', '/api/auth/me?as=U-S01');
@@ -346,7 +346,7 @@ test('7. saving a repaired state back to MongoDB: rejects malformed and persists
 });
 
 test.after(async () => {
-  if (mongoose.connection.readyState !== 0) {
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
     await mongoose.disconnect();
   }
 });

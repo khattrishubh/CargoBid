@@ -14,7 +14,7 @@
   var CB = (window.CB = window.CB || {});
 
   /* Same-origin API bridge. Browser storage is a fast cache; authenticated
-     application snapshots are loaded from and persisted to MongoDB. */
+     application snapshots are loaded from and persisted to PostgreSQL. */
   CB.api = {
     enabled: /^https?:$/.test(location.protocol), authenticated: false, revision: 0, syncing: false, pendingPersist: null, dirty: false, persistTimer: null,
     request: function (path, options) {
@@ -30,7 +30,7 @@
       });
     },
     login: function (username, password) {
-      if (!CB.api.enabled) return Promise.reject(new Error('Run CargoBid with the Express server to sign in.'));
+      if (!CB.api.enabled) return Promise.reject(new Error('Run CargoBid with the Spring Boot server to sign in.'));
       return CB.api.request('/auth/login', { method: 'POST', body: JSON.stringify({ username: username, password: password }) })
         .then(function (data) { CB.api.authenticated = true; return data; });
     },

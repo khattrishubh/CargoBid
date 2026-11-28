@@ -5,44 +5,81 @@ carriers bid them down in a real-time reverse auction; the shipper awards on pri
 trust, tracks the trip to delivery, and rates the carrier — which feeds the reliability score
 that shapes the next auction. Backhaul matching kills empty return runs.
 
-CargoBid keeps its existing no-build-step HTML/CSS/JavaScript interface. The Express server
-serves the pages and provides the MongoDB-backed account and application-state APIs.
+CargoBid uses a Spring Boot backend with PostgreSQL, Spring Security, bcrypt password hashes,
+and JWT session cookies. The HTML/CSS/JavaScript frontend is served by the Java application.
+Flyway creates and versions the database schema.
 
 ---
 
 ## Run it
 
-1. Install Node.js 18 or later and run `npm install`.
-2. Start MongoDB locally or create a MongoDB Atlas database.
-3. Copy `.env.example` to `.env`; set `MONGODB_URI` and replace `JWT_SECRET` with a random
-   secret of at least 32 characters. Keep `.env` private; it is excluded from Git.
-4. Run `npm start` and open <http://localhost:3000>.
-5. Run `npm test` for the API state validation tests.
+1. Install Java 21 or later and Maven 3.6.3 or later.
+2. Start PostgreSQL 17. With Docker, run `docker compose up -d postgres`.
+   Alternatively, create a local PostgreSQL role and database named `cargobid`.
+3. Copy `.env.example` to `.env` and configure `DATABASE_URL`, `DATABASE_USER`, and
+   `DATABASE_PASSWORD`. `DATABASE_URL` uses JDBC syntax, such as
+   `jdbc:postgresql://localhost:5432/cargobid`. Set `JWT_SECRET` to a random secret of
+   at least 32 characters. Spring Boot reads `.env` directly.
+4. Run `mvn spring-boot:run` (or `npm start`) and open <http://localhost:3000>.
+5. To build a runnable JAR, run `mvn package -DskipTests`, then
+   `java -jar target/cargobid-1.0.0.jar`. The frontend is included in the JAR.
 
-**Recommended:** any current Chrome, Edge, Firefox or Safari.
+The application requires a working PostgreSQL connection and applies Flyway migrations at
+startup. Fonts and icons use CDNs. Set `CARGOBID_PRODUCTION=true`, a private database
+password, a unique random `JWT_SECRET`, and HTTPS for production. Demo login and account
+switching shortcuts are enabled only when `CARGOBID_PRODUCTION=false`. Session cookies
+expire after eight hours and use HttpOnly and SameSite=Strict, plus Secure in production.
 
-The Express API connects to MongoDB at startup. If MongoDB or required environment settings are
-unavailable, the server exits with a configuration or connection error rather than pretending
-data was saved. The font and icon assets still use CDNs.
+### Data and existing MongoDB installations
 
-**Where the data lives:** account credentials are bcrypt hashes in MongoDB. The authenticated
-application state (loads, bids, fleet, trips, reviews, escrow/demo ledger, notifications and
-simulation data) is stored in MongoDB as a versioned snapshot; browser storage is used as a
-working cache and is refreshed from the server after sign-in. Demo reset updates that saved
-snapshot. API state reads and writes require an authenticated session.
+Accounts are stored in the relational `users` table. Loads, bids, fleet, trips, reviews,
+ledger entries, notifications, and simulation data are stored as a versioned JSONB snapshot
+in `app_state`. This migration preserves the frontend's existing snapshot API. Browser
+storage provides a working cache. Further normalization of business entities into separate
+tables can be done as individual workflows move into backend services.
 
-### Accounts and migration
+State saves and load creation share a PostgreSQL transaction lock. Stale revisions return
+HTTP 409. Reset creates a backup snapshot in the same transaction before replacing state.
 
-In development, the listed demo usernames accept `cargobid` on first sign-in. This convenience
-is disabled in production. New accounts need a unique username and a password of at least 10
-characters. For the first authenticated session, the existing deterministic browser seed is
-uploaded if the database has no saved application state; later sessions load that state from
-MongoDB. Existing browser profiles are not uploaded until a user signs in. Back up the MongoDB
-database before deploying or resetting demo data.
+To import an existing MongoDB installation into an **empty** PostgreSQL database, stop writes
+to the old application, back up MongoDB, and run the following from the repository root.
+The export contains password hashes and application data, so keep it private.
 
-Production deployment must set `NODE_ENV=production`, a unique long `JWT_SECRET`, a private
-MongoDB connection string, and HTTPS. Demo credentials are not production credentials. Use a
-managed MongoDB backup policy and restrict network access to the database.
+```sh
+npm install
+# Set MONGODB_URI in your environment or existing .env before exporting.
+node scripts/export-mongo.cjs .codex-build/mongo-export
+mvn package -DskipTests
+java -jar target/cargobid-1.0.0.jar --spring.profiles.active=mongo-import \
+  --spring.main.web-application-type=none \
+  --users-file=.codex-build/mongo-export/users.json \
+  --state-file=.codex-build/mongo-export/state.json
+```
+
+The import preserves account IDs, bcrypt hashes, state revisions, and backup snapshots.
+It runs transactionally and refuses a nonempty target database. The source database is
+read only during export. Standard `mongoexport --jsonArray` exports of the `users` and
+`appstates` collections can also be supplied to the importer. After import, launch the
+application normally. Existing users can sign in with their current passwords.
+The former Express implementation and Node tests remain as migration references. The
+normal start, build, and test commands use Spring Boot.
+
+### Tests
+
+Create a separate PostgreSQL database named `cargobid_test`, owned by the configured database
+user, and run `mvn test` or `npm test`. Set `TEST_DATABASE_URL` to use another dedicated test
+database whose name ends in `_test`. The integration tests clear accounts and snapshots
+in that database. They cover authentication, profile updates, static asset isolation,
+legacy state repair, concurrent revision conflicts, reset backups, load posting, matching,
+and role checks. `npm run test:legacy` runs the former Node test suite.
+
+### Accounts
+
+Development demo usernames accept `cargobid` on first sign-in, including `rakesh`, `vikram`,
+and `admin`. Override `DEMO_PASSWORD` before their first sign-in if needed. New accounts need
+a unique username and a password of 10–128 characters. On the first authenticated session,
+the browser seed is uploaded if the database has no saved application state. Later sessions
+load saved state from PostgreSQL.
 
 ---
 
@@ -147,7 +184,7 @@ hop between accounts anytime from the **⚡ Demo** console → **Sign in as**.
 - **No build step.** Plain HTML/CSS/JS. All behaviour hangs off one global, `CB`, assembled by
   classic `<script>` tags in a fixed order (`core → match → seed → sim → ui → console` + the
   page script). ES modules are avoided on purpose — they're blocked by CORS on `file://`.
-- **Persistence:** MongoDB through Mongoose; `localStorage` is a browser cache for current UI
+- **Persistence:** PostgreSQL through Spring JDBC; `localStorage` is a browser cache for current UI
   behavior and the demo's working copy.
 - **Realtime:** `BroadcastChannel('cargobid')` with a `storage`-event fallback, so two tabs stay
   in sync live.
